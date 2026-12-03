@@ -1,0 +1,14 @@
+# 统一换行与二进制判定
+* text=auto eol=lf
+
+*.cs    text diff=csharp
+*.csproj text
+*.ps1   text
+*.json  text
+*.md    text
+
+*.dll   binary
+*.pdb   binary
+*.pck   binary
+*.png   binary
+*.zip   binary

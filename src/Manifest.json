@@ -1,0 +1,10 @@
+{
+  "id": "VoiceWish",
+  "name": "语音许愿",
+  "author": "eternitylarva1",
+  "description": "对着麦克风念出卡牌名，战斗结算时这张卡更容易出现在卡牌奖励里。F7 开关麦克风，F8 清空愿望，F9 撤销最后一个。",
+  "version": "0.1.0",
+  "has_dll": true,
+  "has_pck": false,
+  "affects_gameplay": true
+}
