@@ -23,6 +23,10 @@ public static class ModEntry
         ModDirectory = ResolveModDirectory();
         Log.Info($"模组目录：{ModDirectory}");
 
+        Wish.WishConfig.Load();
+            Hotkeys.Load();
+        Config.WishModConfigBootstrap.TryRegister();
+
         try
         {
             var harmony = new Harmony(Id);

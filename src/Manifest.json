@@ -1,10 +1,16 @@
 {
-  "id": "VoiceWish",
-  "name": "语音许愿",
-  "author": "eternitylarva1",
-  "description": "对着麦克风念出卡牌名，战斗结算时这张卡更容易出现在卡牌奖励里。F7 开关麦克风，F8 清空愿望，F9 撤销最后一个。",
-  "version": "0.1.0",
-  "has_dll": true,
-  "has_pck": false,
-  "affects_gameplay": true
+    "id":  "VoiceWish",
+    "name":  "语音许愿",
+    "author":  "eternitylarva1",
+    "description":  "对着麦克风喊出卡牌名（默认要带暗号「爹」，可改可关）：喊得越多成功率越高（50% 起，每喊一次 +15%，95% 封顶），兑现过的牌会变难一点（最低 30%）。卡牌奖励、商店、随机变形、宝箱遗物、精英掉落的遗物都能许；同音字、念错一两个字也认，屏幕上浮现大字提示。自带麦克风测试面板（音量、正在听、最近 6 句、上次成句耗时），全程离线识别不联网。依赖 BaseLib。",
+    "version":  "0.3.0",
+    "has_dll":  true,
+    "has_pck":  false,
+    "affects_gameplay":  true,
+    "dependencies":  [
+                         {
+                             "id":  "BaseLib",
+                             "min_version":  "3.4.9"
+                         }
+                     ]
 }

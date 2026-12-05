@@ -89,12 +89,31 @@ internal sealed class MicCapture : IDisposable
             sink = AudioServer.BusCount - 1;
             AudioServer.SetBusName(sink, SinkBusName);
         }
+        // 静音 sink：麦克风默认不放出来听。总线本身也压到 -80dB 并 mute，
+        // 双保险——AudioEffectCapture 在效果链上取数据，取的是音量衰减之前的那一段，
+        // 所以静音不影响识别，只保证你听不到自己的声音。
         AudioServer.SetBusMute(sink, true);
-        AudioServer.SetBusVolumeDb(index, 0f);
+        var monitor = Wish.WishConfig.MonitorMic;
+        AudioServer.SetBusVolumeDb(index, monitor ? 0f : -80f);
+        AudioServer.SetBusMute(index, !monitor);
         if (!string.Equals(AudioServer.GetBusSend(index).ToString(), SinkBusName, StringComparison.Ordinal))
             AudioServer.SetBusSend(index, SinkBusName);
 
+        Log.Info($"麦克风总线：capture={BusName} sink={SinkBusName} 回放={(monitor ? "开" : "关（默认，听不到自己）")}");
+
         return index;
+    }
+
+    /// <summary>设置面板里改了「回放麦克风」之后立刻生效，不用重进游戏。</summary>
+    public static void ApplyMonitorSetting()
+    {
+        var index = AudioServer.GetBusIndex(BusName);
+        if (index < 0) return;
+
+        var monitor = Wish.WishConfig.MonitorMic;
+        AudioServer.SetBusVolumeDb(index, monitor ? 0f : -80f);
+        AudioServer.SetBusMute(index, !monitor);
+        Log.Info($"回放麦克风已{(monitor ? "打开" : "关闭")}");
     }
 
     private static AudioEffectCapture? GetOrCreateCapture(int busIndex)

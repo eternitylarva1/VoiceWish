@@ -61,6 +61,31 @@ if (-not (Test-Path $modelDir)) {
     }
 }
 
+$wordsSrc = Join-Path $PSScriptRoot "assets\words.txt"
+if (Test-Path $wordsSrc) {
+    Copy-Item $wordsSrc (Join-Path $modelsDir "words.txt") -Force
+    Write-Host "== words.txt installed (Vosk grammar vocabulary) ==" -ForegroundColor Cyan
+}
+else {
+    Write-Host "assets\words.txt missing: grammar falls back to free recognition" -ForegroundColor Yellow
+}
+$pinyinSrc = Join-Path $PSScriptRoot "assets\pinyin.tsv"
+if (Test-Path $pinyinSrc) {
+    Copy-Item $pinyinSrc (Join-Path $dest "pinyin.tsv") -Force
+    Write-Host "== pinyin.tsv installed (homophone matching) ==" -ForegroundColor Cyan
+}
+else {
+    Write-Host "assets\pinyin.tsv missing: homophone matching disabled" -ForegroundColor Yellow
+}
+# BaseLib 的模组配置面板要求每个 mod 目录里有 mod_image.png，否则整页不显示
+$iconSrc = Join-Path $PSScriptRoot "assets\mod_image.png"
+if (Test-Path $iconSrc) {
+    Copy-Item $iconSrc (Join-Path $dest "mod_image.png") -Force
+    Write-Host "== mod_image.png installed (BaseLib config page icon) ==" -ForegroundColor Cyan
+}
+else {
+    Write-Host "assets\mod_image.png missing: BaseLib config page may not render" -ForegroundColor Yellow
+}
 $cfg = Join-Path $GameDir "override.cfg"
 $needInput = $true
 if (Test-Path $cfg) {

@@ -35,6 +35,14 @@
 
   <ItemGroup>
     <PackageReference Include="Vosk" Version="0.3.38" />
+    <!-- BaseLib 只用来往它的模组配置面板里注册选项；运行期由 BaseLib mod 自己提供 dll，
+         所以这里不把 BaseLib.dll 复制进构建产物（ExcludeAssets=runtime）。 -->
+    <PackageReference Include="Alchyr.Sts2.BaseLib" Version="3.4.9" PrivateAssets="all" ExcludeAssets="runtime" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 离线拼音表：读音兜底要用它，必须跟 dll 一起进 mod 目录（以前只放在 assets\，部署时漏了）。 -->
+    <None Include="..\assets\pinyin.tsv" Link="pinyin.tsv" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <Target Name="CheckGameDir" BeforeTargets="BeforeBuild">

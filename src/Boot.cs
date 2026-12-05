@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.IO;
 using System.Threading;
 using Godot;
@@ -15,6 +16,20 @@ public partial class Boot : Node
 {
     private const float PeakDecay = 0.9f;
 
+    /// <summary>
+    ///     安静多久就主动把这句话结掉。按「最后一次听见字/听见声音」算，
+    ///     所以不会在还在说话的时候插刀。
+    /// </summary>
+    private const int SilenceFinalMs = 650;
+
+    /// <summary>一句话最多挂多久（秒）。超过就强制结句，避免识别状态越拖越长、越玩越迟钝。</summary>
+    private const double MaxUtteranceSeconds = 8.0;
+
+    /// <summary>每说满几句就把识别器整个重建一次（几毫秒的代价，换掉内部可能积的东西）。</summary>
+    private const int RebuildEveryFinals = 15;
+
+    private int _finalsSinceRebuild;
+
     private static Boot? _instance;
 
     private readonly short[] _pcmBuffer = new short[8192];
@@ -25,13 +40,28 @@ public partial class Boot : Node
     private Hud? _hud;
     private HashSet<string>? _vocab;
     private IReadOnlyList<CardModel> _cards = Array.Empty<CardModel>();
+    private IReadOnlyList<RelicModel> _relics = Array.Empty<RelicModel>();
+
     private bool _grammarApplied;
 
-    private volatile bool _listening = true;
+    /// <summary>当前语法是按哪个场景建的（只有卡牌 / 只有遗物 / 两样都有）。</summary>
+    private WishService.WishScene? _grammarScene;
+
     private volatile bool _modelLoading;
     private string? _fatal;
     private float _peak;
-    private bool _f7Down, _f8Down, _f9Down;
+    /// <summary>底噪估计（跟着麦克风增益漂），说话阈值按它的倍数算，不写死 0.02。</summary>
+    private float _noiseFloor = 0.004f;
+    /// <summary>最后一次「听到声音」的时刻（毫秒），用来量「说完到成句」的延迟。</summary>
+    private double _lastLoudMs;
+    /// <summary>最后一次「听见一个字」（识别半截结果变化）的时刻，结句闸看它和 <see cref="_lastLoudMs"/> 的较大值。</summary>
+    private double _lastSpeechMs;
+    private long _lastPartialSeq;
+    private double _lastDiagMs;
+    private double _keyPanelAt, _keyListenAt, _keyClearAt, _keyUndoAt, _keyStatsAt;
+    private bool _menuCleared = true;
+    private bool _windowOpen;
+    private double _suppressUntil;
 
     public static void Attach()
     {
@@ -113,7 +143,7 @@ public partial class Boot : Node
                     return;
                 }
 
-                _vocab = VoskAsr.LoadVocabulary(modelPath);
+                _vocab = VoskAsr.LoadVocabulary(modelPath, out var fromModel);
                 var asr = new VoskAsr();
                 asr.Load(modelPath, null);
                 _asr = asr;
@@ -153,35 +183,130 @@ public partial class Boot : Node
     {
         HandleKeys();
         TickHud();
+        RoomScopeWatcher.EnsureAttached();
+        Ui.MicProbe.Tick(WishConfig.MicTest);
 
         if (_fatal != null || _modelLoading) return;
 
-        if (!_grammarApplied && _asr?.Ready == true) TryApplyGrammar();
+        // 只有真正在爬塔里（已经进了某个房间）才收音频、跑识别。
+        // 主菜单 / 选角色 / 选先古这些界面完全不工作，也不弹回响条。
+        if (!RunGate.Active)
+        {
+            _peak = 0f;
+            // 一离开对局就清干净：回到主菜单时左侧不留上一局的愿望和统计。
+            if (!_menuCleared)
+            {
+                WishService.ClearAll();
+                WishStats.Reset();
+                _menuCleared = true;
+                Log.Info("离开对局，愿望与念牌统计已清空");
+            }
+
+            // 麦克风测试是个例外：不爬塔也要能让玩家看音量条、看识别出来的字。
+            if (WishConfig.MicTest)
+            {
+                TickCapture();
+                TickProbeOnly();
+            }
+            return;
+        }
+        _menuCleared = false;
+
+        // 第一次进对局提一句：先确认麦克风有没有声音。
+        if (!WishConfig.MicHintShown)
+        {
+            WishConfig.MicHintShown = true;
+            WishConfig.Save();
+            Ui.Say.ShowColored("第一次用？念一句试试；没反应就去设置 → 语音许愿 → 打开「麦克风测试」", 3.6f, Ui.Say.SkyBlue);
+        }
+
+        // 词库跟着房间走：战斗/奖励只有卡名，宝箱只有遗物名，商店与精英战斗两样都有。
+        // 只在该变的时候重建（重建识别器有几百毫秒代价，不能每帧做）。
+        if (_asr?.Ready == true)
+        {
+            var scene = WishService.Scene;
+            if (!_grammarApplied || _grammarScene != scene) TryApplyGrammar(scene);
+        }
+
+        // 第一次进宝箱房提一句：这里也能许愿。
+        if (WishService.InTreasure && WishConfig.AllowTreasureRelic && !WishConfig.TreasureHintShown)
+        {
+            WishConfig.TreasureHintShown = true;
+            WishConfig.Save();
+            Ui.Say.ShowColored("宝箱也能许愿：念「遗物名 + 触发词」，开箱那件就换成你要的", 3.6f, Ui.Say.Gold);
+        }
+
+        // 许愿时段：进对局之后一直开着，战斗里、奖励界面、事件、商店都能念；
+        // 只有面板上的「停许愿 / 配置里的开启语音许愿」会关掉它。
+        var open = ListenWindow.Open;
+        if (open != _windowOpen)
+        {
+            _windowOpen = open;
+            FlushStaleAudio();
+            Log.Info(open ? "许愿开启" : "许愿暂停");
+        }
+        if (!open)
+        {
+            _peak = 0f;
+            if (WishConfig.MicTest)
+            {
+                TickCapture();
+                TickProbeOnly();
+            }
+            return;
+        }
 
         TickCapture();
         TickRecognition();
     }
 
-    private void TryApplyGrammar()
+    private void TryApplyGrammar(WishService.WishScene scene)
     {
         try
         {
             if (!CardIndex.TryBuild(out var cards)) return;
             _cards = cards;
+            if (RelicIndex.TryBuild(out var relics)) _relics = relics;
+
+            // 遗物名不再常驻：只在该房间真会给遗物时才进词库（见下面的 scene 分支）。
 
             if (_vocab == null || _vocab.Count == 0)
             {
                 // 模型没带 words.txt 时退化成自由识别 + 模糊匹配
                 _asr?.SetGrammar(null);
                 _grammarApplied = true;
+                _grammarScene = scene;
                 Log.Info("模型无词表，使用自由识别模式");
                 return;
             }
 
             bool Known(string word) => _vocab.Contains(word);
-            var grammar = CardIndex.BuildGrammar(cards, Known, new[] { "许愿", "清空", "取消", "撤销" });
+            var extras = new List<string> { "许愿", "清空", "取消", "撤销" };
+            if (WishConfig.RequireTrigger && !string.IsNullOrWhiteSpace(WishConfig.TriggerWord))
+            {
+                // 触发词也要进语法，否则语法模式下这个词会被 Vosk 直接丢掉。
+                extras.Add(WishConfig.TriggerWord.Trim());
+                if (WishConfig.TriggerWord.Trim() == "爹")
+                {
+                    // 「爹」被听歪的各种结果（跌/叠/典/垫/家…）一并放进语法，
+                    // 否则语法模式下这些词会被 Vosk 直接丢掉，只能硬吐成别的词。
+                    foreach (var variant in WishService.DadHomophones) extras.Add(variant);
+                }
+            }
+
+            // 词库按场景拼：只有卡牌 / 只有遗物 / 两样都有。
+            // 卡牌场景里塞遗物名只会让 Vosk 把话听走样，反过来也一样。
+            var names = scene switch
+            {
+                WishService.WishScene.Cards => cards.Select(CardIndex.NameOf),
+                WishService.WishScene.Relics => _relics.Select(RelicIndex.NameOf),
+                _ => cards.Select(CardIndex.NameOf).Concat(_relics.Select(RelicIndex.NameOf))
+            };
+            var grammar = CardIndex.BuildGrammarFromNames(names, Known, extras);
             _asr?.SetGrammar(grammar);
             _grammarApplied = true;
+            _grammarScene = scene;
+            Log.Info($"识别词库已按场景切换：{scene}");
         }
         catch (Exception ex)
         {
@@ -191,72 +316,312 @@ public partial class Boot : Node
 
     private void HandleKeys()
     {
-        var f7 = Input.IsPhysicalKeyPressed(Key.F7);
-        if (f7 && !_f7Down)
+        var now = Time.GetTicksMsec() / 1000.0;
+
+        // 快捷键全部是 Ctrl+Alt+数字 这类组合，不占用游戏自己的 F 键/字母键。
+        // 用「按住 + 冷却」代替严格的按下沿：偶尔一帧被加载/结算卡掉也不会漏按。
+        if (Hotkeys.Stats.IsDown() && now - _keyStatsAt > 0.4)
         {
-            _listening = !_listening;
-            if (_listening) _mic?.Start(); else _mic?.Stop();
-            Log.Info($"监听：{(_listening ? "开" : "关")}");
+            _keyStatsAt = now;
+            WishStats.Reset();
+            Log.Info($"念牌统计已清零（{Hotkeys.Stats}）");
+            Say.Show("念牌统计已清零", 1.2f);
         }
-        _f7Down = f7;
 
-        var f8 = Input.IsPhysicalKeyPressed(Key.F8);
-        if (f8 && !_f8Down && WishService.Clear()) Log.Info("愿望已清空");
-        _f8Down = f8;
+        if (Hotkeys.Panel.IsDown() && now - _keyPanelAt > 0.4)
+        {
+            _keyPanelAt = now;
+            _hud?.ToggleCollapsed();
+            Say.Show(_hud?.Collapsed == true ? "面板已收起" : "面板已展开", 1.0f);
+        }
 
-        var f9 = Input.IsPhysicalKeyPressed(Key.F9);
-        if (f9 && !_f9Down && WishService.RemoveLast()) Log.Info("已移除最后一个愿望");
-        _f9Down = f9;
+        if (Hotkeys.Listen.IsDown() && now - _keyListenAt > 0.4)
+        {
+            _keyListenAt = now;
+            _hud?.ToggleListen();
+        }
+
+        if (Hotkeys.Clear.IsDown() && now - _keyClearAt > 0.4)
+        {
+            _keyClearAt = now;
+            var had = WishService.Clear();
+            _suppressUntil = now + 0.8;
+            Log.Info(had ? $"愿望已清空（{Hotkeys.Clear}）" : $"{Hotkeys.Clear}：本来就没有愿望可清");
+            Say.Show(had ? "愿望已清空" : "本来就没有愿望", 1.2f);
+        }
+
+        if (Hotkeys.Undo.IsDown() && now - _keyUndoAt > 0.4)
+        {
+            _keyUndoAt = now;
+            var ok = WishService.RemoveLast();
+            Log.Info(ok ? "已移除最后一个愿望" : "没有可撤销的愿望");
+            Say.Show(ok ? "已撤销最后一个愿望" : "没有可撤销的愿望", 1.2f);
+        }
+    }
+
+    private bool _audioSeen;
+    private double _micStartedAt = -1;
+
+    /// <summary>开麦 6 秒还没拿到任何帧，就把可能的原因写进日志（静音/设备/驱动）。</summary>
+    private void WarnIfNoAudio()
+    {
+        if (_audioSeen) return;
+        var now = Time.GetTicksMsec() / 1000.0;
+        if (_micStartedAt < 0) _micStartedAt = now;
+        if (now - _micStartedAt < 6) return;
+        _micStartedAt = now;
+        Log.Warn("还没收到麦克风音频帧：检查系统默认输入设备、静音键，以及 override.cfg 里的 audio input 开关");
     }
 
     private void TickCapture()
     {
-        if (!_listening) return;
         var mic = _mic;
         if (mic?.Capture == null) return;
 
         var available = mic.Capture.GetFramesAvailable();
-        if (available <= 0) return;
-
-        var frames = Math.Min(available, 4096);
-        var data = mic.Capture.GetBuffer(frames);
-        if (data.Length == 0) return;
-
-        if (_monoBuffer.Length < data.Length) _monoBuffer = new float[data.Length];
-        var peak = 0f;
-        for (var i = 0; i < data.Length; i++)
+        if (available <= 0)
         {
-            var mono = (data[i].X + data[i].Y) * 0.5f;
-            _monoBuffer[i] = mono;
-            var abs = MathF.Abs(mono);
-            if (abs > peak) peak = abs;
+            WarnIfNoAudio();
+            return;
         }
-        _peak = MathF.Max(peak, _peak * PeakDecay);
 
-        mic.Resampler.AddSamples(new ReadOnlySpan<float>(_monoBuffer, 0, data.Length));
-        while (true)
+        // 积压保护：音频缓冲区里堆超过 0.5 秒的旧数据，说明这一帧没跟上（低帧率/后台）。
+        // 旧数据留着只会让识别越来越滞后，直接从头部丢掉，只保留最新的一小段。
+        var mixRate = Math.Max(8000, (int)AudioServer.GetMixRate());
+        if (available > mixRate / 2)
         {
-            var count = mic.Resampler.ReadSamples(_pcmBuffer);
-            if (count <= 0) break;
-            _asr?.Enqueue(_pcmBuffer, count);
+            var drop = available - mixRate / 8;
+            mic.Capture.GetBuffer(drop);
+            Log.Warn($"音频积压 {available} 帧（>0.5s），已丢弃最旧的 {drop} 帧");
+            available = mic.Capture.GetFramesAvailable();
+            if (available <= 0) return;
         }
+
+        if (!_audioSeen)
+        {
+            _audioSeen = true;
+            Log.Info($"已收到麦克风音频帧（首帧 {available}，峰值 {_peak:0.000}）——静音回放不影响采集");
+        }
+
+        // 一帧里把缓冲读干净（最多 12 次 ≈ 1 秒）。低帧率/卡顿时光读 4096 帧会越欠越多，
+        // 表现就是「说完好几秒才出字」。
+        for (var pass = 0; pass < 12; pass++)
+        {
+            available = mic.Capture.GetFramesAvailable();
+            if (available <= 0) break;
+
+            var frames = Math.Min(available, 4096);
+            var data = mic.Capture.GetBuffer(frames);
+            if (data.Length == 0) break;
+
+            if (_monoBuffer.Length < data.Length) _monoBuffer = new float[data.Length];
+            var peak = 0f;
+            for (var i = 0; i < data.Length; i++)
+            {
+                var mono = (data[i].X + data[i].Y) * 0.5f;
+                _monoBuffer[i] = mono;
+                var abs = MathF.Abs(mono);
+                if (abs > peak) peak = abs;
+            }
+            _peak = MathF.Max(peak, _peak * PeakDecay);
+            // 说话判定：原来是「固定 0.02」，小声耳麦（峰值常年 0.005）永远判不出在说话；
+            // 后来改成「底噪 × 3」，又留了个死区——底噪会爬到峰值附近，说话反而落在
+            // 「噪声」和「说话」之间，两边都不算，于是每 650ms 被切一刀，整句话被切碎。
+            // 现在：底噪只跟着明显比它小的声音走，阈值压到 1.6 倍，并且保留绝对下限。
+            if (peak < _noiseFloor * 1.7f) _noiseFloor = _noiseFloor * 0.995f + peak * 0.005f;
+            var loudAt = MathF.Max(0.004f, _noiseFloor * 1.6f);
+            if (peak > loudAt)
+            {
+                var heardAt = Time.GetTicksMsec();
+                _lastLoudMs = heardAt;
+                _lastSpeechMs = heardAt;
+            }
+
+            mic.Resampler.AddSamples(new ReadOnlySpan<float>(_monoBuffer, 0, data.Length));
+            while (true)
+            {
+                var count = mic.Resampler.ReadSamples(_pcmBuffer);
+                if (count <= 0) break;
+                _asr?.Enqueue(_pcmBuffer, count);
+            }
+        }
+
+        MaybeFinalizeOnSilence();
+
+        if (WishConfig.MicTest) Ui.MicProbe.SetPeak(_peak);
+        // 不开测试窗也隔一段时间记一行，出问题时有据可查（1 秒一次太吵，改成 10 秒）。
+        DiagnoseAudio(mic.Capture.GetFramesAvailable());
+    }
+
+    /// <summary>
+    ///     自己盯静音：安静超过 <see cref="SilenceFinalMs"/> 就把这句结掉。
+    ///     Vosk 自己的 endpoint 规则要 1 秒（连续语音要 2 秒），而且背景一直有动静时永远等不到，
+    ///     那才是「说完好几秒才出字」的来源 —— 这里不依赖它。
+    /// </summary>
+    private void MaybeFinalizeOnSilence()
+    {
+        var asr = _asr;
+        if (asr == null || !asr.Ready) return;
+
+        // 「还在出字」的心跳：不管谁去消费半截结果，这里都能看到序号变化。
+        var seq = asr.PartialSeq;
+        if (seq != _lastPartialSeq)
+        {
+            _lastPartialSeq = seq;
+            _lastSpeechMs = Time.GetTicksMsec();
+        }
+
+        // 第二道闸：这一句已经挂了太久就强行结掉。
+        // 游戏里背景音乐/音效一直有动静，静音永远等不到，一句话可能开十几分钟；
+        // Vosk 的识别状态越长越慢，越到后面每个 partial 越磨 —— 这就是「越玩越迟钝」。
+        if (asr.PendingSeconds >= MaxUtteranceSeconds)
+        {
+            asr.RequestFinal();
+            _lastLoudMs = 0;
+            _lastSpeechMs = 0;
+            Log.Info($"这一句挂了 {asr.PendingSeconds:0.0}s，强制结句");
+            return;
+        }
+
+        // 「最后听见动静」取两个来源的较大值：音量过阈 或 识别出了新字。
+        // 只要还在出字就说明话没说完——哪怕麦克风很小声、峰值一直过不了阈。
+        var lastActivity = Math.Max(_lastLoudMs, _lastSpeechMs);
+        if (lastActivity <= 0) return;
+
+        var now = Time.GetTicksMsec();
+        var quietFor = (int)(now - lastActivity);
+        if (quietFor < SilenceFinalMs) return;
+        if (!asr.HasUtterance) return;
+        // 太短的一截（<0.25 秒）不值得单独送去识别，留给下一句。
+        if (asr.PendingSeconds < 0.25) return;
+
+        asr.RequestFinal();
+        _lastLoudMs = 0;
+        _lastSpeechMs = 0;
+        Log.Info($"静音 {SilenceFinalMs:0}ms，主动结句（安静 {quietFor}ms，本句 {asr.PendingSeconds:0.0}s）");
+    }
+
+    /// <summary>
+    ///     丢掉管道里所有「不是现在说的」音频与残留结果。
+    ///     不这么做的话，主菜单/读盘期间堆在采集缓冲里的旧声音会在开口瞬间一起喂进识别器，
+    ///     第一句话就要先等那几秒旧音频消化完 —— 表现就是「刚开一局特别慢」。
+    /// </summary>
+    private void FlushStaleAudio()
+    {
+        _mic?.Capture?.ClearBuffer();
+        _mic?.Resampler.Clear();
+        _asr?.ResetPending();
+        _peak = 0f;
+        _lastLoudMs = 0;
+        _lastSpeechMs = 0;
+        _lastPartialSeq = _asr?.PartialSeq ?? 0;
+        if (WishConfig.MicTest) Ui.MicProbe.SetPartial(string.Empty);
+    }
+
+    /// <summary>别的模块（进房间/开打）也可以要求清一次缓存。</summary>
+    public static void FlushStale(string why)
+    {
+        if (_instance == null) return;
+        _instance.FlushStaleAudio();
+        Log.Info($"{why}：音频与识别缓存已清空");
+    }
+
+    /// <summary>每秒（不开测试窗时每 10 秒）打一行管线状态——用来定位「说了字却半天不出来」卡在哪一段。</summary>
+    private void DiagnoseAudio(int available)
+    {
+        var now = Time.GetTicksMsec();
+        if (now - _lastDiagMs < (WishConfig.MicTest ? 1000 : 10000)) return;
+        _lastDiagMs = now;
+        var queued = _asr?.QueuedChunks ?? -1;
+        var loudAt = MathF.Max(0.004f, _noiseFloor * 1.6f);
+        Log.Info($"麦克风诊断：缓冲 {available} 帧 队列 {queued} 块 峰值 {_peak:0.000} 底噪 {_noiseFloor:0.000} 阈值 {loudAt:0.000} 本句 {_asr?.PendingSeconds ?? 0:0.0}s 引擎 {Engine.GetFramesPerSecond():0}fps");
     }
 
     private void TickRecognition()
     {
         if (_asr == null) return;
+
+        // 刚按过 F8 清空：正在管道里的那句是清空之前说的话，丢掉，免得「清完又冒出来」。
+        var now = Time.GetTicksMsec() / 1000.0;
+        if (now < _suppressUntil)
+        {
+            while (_asr.TryTakePartial(out _)) { }
+            while (_asr.TryTake(out _)) { }
+            return;
+        }
+
+        // 先吃「半截结果」：念到一个词就立刻判定，不用等 Vosk 认为这句话说完了。
+        while (_asr.TryTakePartial(out var partial))
+        {
+            if (string.IsNullOrWhiteSpace(partial)) continue;
+            // 还在出字 = 还在说话，结句闸往后推。
+            _lastSpeechMs = Time.GetTicksMsec();
+            _hud?.SetHeard(partial);
+            if (WishConfig.MicTest) Ui.MicProbe.SetPartial(partial);
+            var canonical = WishService.OnHeard(partial, _cards, _relics, isFinal: false);
+            // 认出来了就把显示换成标准写法：听成「肚魔形态」也只显示「恶魔形态」。
+            if (canonical != null) _hud?.SetHeard(canonical);
+        }
+
+        var finals = 0;
         while (_asr.TryTake(out var text))
         {
             if (string.IsNullOrWhiteSpace(text)) continue;
-            Log.Info($"听到：{text}");
-            _hud?.SetHeard(text);
-            WishService.OnHeard(text, _cards);
+            finals++;
+            var lag = _lastLoudMs > 0 ? (int)(Time.GetTicksMsec() - _lastLoudMs) : -1;
+            Log.Info($"听到：{text}" + (lag >= 0 ? $"（说完到成句约 {lag}ms）" : ""));
+            var canonical = WishService.OnHeard(text, _cards, _relics, isFinal: true);
+            _hud?.SetHeard(canonical ?? text);
+            if (WishConfig.MicTest)
+            {
+                Ui.MicProbe.PushFinal(text, canonical);
+                if (lag >= 0) Ui.MicProbe.SetLatency(lag);
+            }
+        }
+
+        if (finals == 0) return;
+
+        // 每说完一句就把管道清干净：残留的半截结果、没解码的旧音频一个不留。
+        // 用户的原话是「触发之后直接把缓冲清空」—— 这样下一句永远从轻的状态开始。
+        FlushStaleAudio();
+
+        _finalsSinceRebuild += finals;
+        if (_finalsSinceRebuild >= RebuildEveryFinals)
+        {
+            _finalsSinceRebuild = 0;
+            _asr.RebuildRecognizer();
+        }
+    }
+
+    /// <summary>麦克风测试专用：只把识别结果喂给测试窗，不参与许愿（主菜单里念什么都不会变成愿望）。</summary>
+    private void TickProbeOnly()
+    {
+        if (_asr == null) return;
+
+        while (_asr.TryTakePartial(out var partial))
+        {
+            if (!string.IsNullOrWhiteSpace(partial)) Ui.MicProbe.SetPartial(partial);
+        }
+
+        while (_asr.TryTake(out var text))
+        {
+            if (string.IsNullOrWhiteSpace(text)) continue;
+            Log.Info($"麦克风测试听到：{text}");
+            Ui.MicProbe.PushFinal(text);
+            Ui.MicProbe.SetPartial(string.Empty);
         }
     }
 
     private void TickHud()
     {
         if (_hud == null) return;
+
+        // 主菜单不启用：只有真正进对局之后才显示面板、统计和回响。
+        var inRun = IsInRun();
+        var show = inRun && WishConfig.ShowPanel;
+        if (!inRun) { _hud.Tick(false); return; }
+        if (!show) { _hud.Tick(false); return; }
+
         if (_fatal != null)
         {
             _hud.SetState(_fatal);
@@ -267,24 +632,80 @@ public partial class Boot : Node
             _hud.SetState("正在加载语音模型…");
             return;
         }
-        var state = _listening ? (_peak > 0.06f ? "监听中（有声音）" : "监听中") : "已暂停";
-        _hud.SetState($"语音许愿 · {state}　F7 开关 / F8 清空 / F9 撤销");
-        _hud.SetWishes(WishService.Snapshot());
+        var state = ListenWindow.Reason(ListenWindow.Open);
+        var wishes = WishService.Snapshot();
+        _hud.SetState($"{state} · 愿望 {wishes.Count}/{WishConfig.MaxWishes}");
+        _hud.SetWishes(wishes);
+        _hud.SetRelicWishes(WishService.SnapshotRelics());
+        _hud.SetStats(WishStats.Snapshot());
+        _hud.Tick(true);
     }
 
-    /// <summary>许愿应验：知识恶魔的「此事已成。」。</summary>
+    private static bool IsInRun()
+    {
+        // 主菜单、选角色、选先古都不算「在对局里」，统一交给 RunGate 判。
+        return RunGate.Active;
+    }
+
+    /// <summary>
+    /// 许愿应验：这里只是「记下了」，真正塞进牌池那一刻才由 WishService 说「此事已成。」。
+    /// </summary>
     private static void OnWishGranted(CardModel card)
     {
-        var line = Phrase.Text("monsters", "KNOWLEDGE_DEMON.moves.CURSE_OF_KNOWLEDGE.doneLine");
-        Say.Show(line ?? CardIndex.NameOf(card), 2.2f);
+        var name = CardIndex.NameOf(card);
+
+        // 第一次许愿成功时顺带说一句：默认不需要前后缀，想玩「打击爹」可以去设置里加。
+        if (!WishConfig.TriggerHintShown)
+        {
+            WishConfig.TriggerHintShown = true;
+            WishConfig.Save();
+            var tip = WishConfig.RequireTrigger
+                ? $"想换暗号（现在是「{WishConfig.TriggerWord}」）：设置 → 语音许愿 → 前后缀"
+                : "想让许愿带点仪式感：设置 → 语音许愿 → 前后缀";
+            Say.ShowColored($"应了：{name}\n{tip}", 3.4f, Say.Gold);
+            return;
+        }
+
+        Say.Show($"应了：{name}\n等下一次给牌", 1.8f);
     }
 
-    /// <summary>许愿落空：祭司的「不可能！」。</summary>
+    /// <summary>许愿落空：不再说「不可能！」，改成「它没来」那一类——暗示是诚意/运气，不是不可能。</summary>
     private static void OnWishDenied(CardModel card)
     {
-        var line = Phrase.Text("monsters", "KIN_PRIEST.followersDeathLine");
-        Say.Show(line ?? CardIndex.NameOf(card), 1.6f);
+        var line = DenyLines[Random.Shared.Next(DenyLines.Length)];
+        var pct = (int)Math.Round(WishStats.SummonChance(card) * 100);
+        Say.ShowColored($"{line}（{CardIndex.NameOf(card)} · 这次 {pct}%）", 2.2f, Say.Red);
+        Log.Info($"许愿落空：{CardIndex.NameOf(card)} —— {line}（本次成功率 {pct}%）");
     }
+
+    /// <summary>遗物愿望落空时的反馈：卡牌走 WishDenied 事件，遗物这条直接调这里。</summary>
+    internal static void SayDenied(string name, double chance)
+    {
+        try
+        {
+            var line = DenyLines[Random.Shared.Next(DenyLines.Length)];
+            var pct = (int)Math.Round(chance * 100);
+            Say.ShowColored($"{line}（{name} · 这次 {pct}%）", 2.2f, Say.Red);
+            Log.Info($"遗物愿望落空：{name} —— {line}（本次成功率 {pct}%）");
+        }
+        catch
+        {
+            // 屏幕提示失败不影响判断
+        }
+    }
+
+    /// <summary>落空时轮流用的几句话：都不说「不可能」，只说「没来 / 差点火候」。</summary>
+    private static readonly string[] DenyLines =
+    {
+        "……没来。",
+        "诚意还差一点。",
+        "它好像没听见。",
+        "这次运气不太行。",
+        "心不诚，它不来。",
+        "还差点火候，再喊两声。",
+        "它对你没兴趣。",
+        "……下一个吧。"
+    };
 
     public void Shutdown()
     {
