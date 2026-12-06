@@ -1,4 +1,4 @@
-﻿# ─────────────────────────────────────────────
+# ─────────────────────────────────────────────
 # VoiceWish 版本管理排除项
 # ─────────────────────────────────────────────
 
@@ -25,15 +25,15 @@ mods_staged/
 *.suo
 
 # ─────────────────────────────────────────────
-# 创意工坊上传包（scripts 生成，不入库）
+# 作者本地的发布流水线（仓库只留源码，下面这些都不入库）
+# workshop/ 里是封面原图、工坊元数据、111MB 镜像、Steam 账号名、条目 id
 # ─────────────────────────────────────────────
-workshop/content/
-workshop/preview/
-workshop/src/
-workshop/upload.log
-workshop/workshop_build.vdf
-workshop/.steamuser
-workshop/mod_id.txt
+workshop/
+一键上传.cmd
+tools/upload-workshop.ps1
+tools/crop-cover.ps1
+docs/发布到工坊.md
+docs/工坊简介.md
 
 # 本机配置与日志（含账号、路径），一律不入库
 *.ini

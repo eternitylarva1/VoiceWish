@@ -109,12 +109,9 @@ assets/
   pinyin.tsv              汉字 → 不带声调拼音（离线读音匹配用）
   words.txt               Vosk 模型词表（约 10 万词，构建时拼识别语法用）
   mod_image.png           BaseLib 配置页图标
-tools/                    开发辅助脚本
 docs/                     补充文档
   功能与配置.md           面板、概率、兑现途径、ini 全表、排错
   开发笔记.md             补丁点清单、踩过的坑、已废弃项
-  发布到工坊.md           维护者用的上传流程
-  工坊简介.md             对外文案
 build.ps1                 构建 + 安装
 ```
 
