@@ -39,7 +39,17 @@
 
 前置：**BaseLib ≥ 3.4.9**（配置面板宿主，工坊订阅）。
 
-首次启动会在 `%AppData%\SlayTheSpire2\VoiceWish\config.ini` 生成配置，游戏内「设置 → 模组 → 语音许愿」也能改。
+**还要开一个录音开关**：在游戏根目录（与 `SlayTheSpire2.exe` 同级）建一个 `override.cfg`，内容是
+
+```ini
+[audio]
+
+driver/enable_input=true
+```
+
+Godot 默认不开音频输入，不写这一行麦克风拿不到声音——模组会在面板上提示「音频输入未启用」，日志里也有一行同样的字。用 `build.ps1` 安装的话它会自动补（并留 `.bak` 备份）。
+
+首次启动会在 `%AppData%\SlayTheSpire2\VoiceWish\config.ini` 生成配置，游戏内「设置 → 模组 → 语音许愿」也能改；想验证麦克风有没有进来，「设置 → 语音许愿 → 声音 → 测试麦克风」点开看音量条。
 
 ---
 
