@@ -33,3 +33,8 @@ workshop/src/
 workshop/upload.log
 workshop/workshop_build.vdf
 workshop/.steamuser
+workshop/mod_id.txt
+
+# 本机配置与日志（含账号、路径），一律不入库
+*.ini
+*.log
