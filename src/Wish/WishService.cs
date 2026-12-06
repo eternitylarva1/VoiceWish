@@ -145,6 +145,10 @@ internal static class WishService
 
         var name = CardIndex.NameOf(card);
 
+        // 设置里放开了「本局不该出现的牌也认」：卡池归属、基础牌、状态/诅咒一律不再拦，
+        // 念到就收下，兑现时也是硬塞。
+        if (WishConfig.AllowForeignCards) return true;
+
         if (card.Rarity == CardRarity.Basic && !WishConfig.AllowBasicCards)
         {
             why = $"「{name}」是基础牌，不进任何卡池（设置 → 许愿范围 里可以放开）";
@@ -174,6 +178,23 @@ internal static class WishService
 
         why = $"「{name}」是别的角色的牌，本局卡池里没有";
         return false;
+    }
+
+    /// <summary>这张牌在不在本局角色的卡池里（无色牌算在）。拿来判断「本局根本没有的牌」。</summary>
+    private static bool InOwnPool(CardModel card)
+    {
+        try
+        {
+            var pool = CurrentPlayer()?.Character?.CardPool;
+            if (pool == null) return true;
+            if (pool.IsColorless) return true;
+            if (card.Pool is { IsColorless: true }) return true;
+            return pool.AllCardIds.Contains(card.Id);
+        }
+        catch
+        {
+            return true;
+        }
     }
 
     private static Player? CurrentPlayer()
@@ -371,10 +392,36 @@ internal static class WishService
         if (first)
         {
             var name = CardIndex.NameOf(card);
+
+            // 已经在本房间兑现过 / 已经在愿望表里：不要再掷一次骰子，也不要在屏幕上装没事。
+            // 之前这两条都只是静默 return false，玩家看到的就是「念对了却什么都没发生」。
+            if (IsFulfilledHere(card))
+            {
+                Log.Info($"本房间已经兑现过：{name}（不再重复收）");
+                Ui.Say.Show($"{name}：这个房间已经给过了", 1.8f);
+                if (isFinal) ResetUtterance();
+                return name;
+            }
+
+            if (IsGranted(card))
+            {
+                Log.Info($"已经在愿望里了：{name}（等下一次给牌）");
+                Ui.Say.ShowColored($"{name} 已经在愿望里了\n下一次给牌时换成它", 2.2f, Ui.Say.Gold);
+                if (isFinal) ResetUtterance();
+                return name;
+            }
+
             try
             {
                 var granted = TryWish(card);
                 Log.Info($"许愿：{name} → {(granted ? "应验" : "未应验")}（概率 {WishStats.ChanceOf(card):P0}）");
+                if (granted && WishConfig.AllowForeignCards && !InOwnPool(card))
+                {
+                    // 本局根本没有的牌，不会出现在任何正常卡池里 —— 只能靠奖励生成时硬塞。
+                    // 给它一条明确回执，免得「应了但一直没见着」被当成开关没生效。
+                    Log.Info($"硬塞愿望：{name}（本局卡池里没有这张，下一次给牌时直接塞进去）");
+                    Ui.Say.ShowColored($"已收下（本局没有的牌）：{name}\n下一次给牌时硬塞进去", 2.6f, Ui.Say.Gold);
+                }
             }
             catch (Exception ex)
             {
@@ -386,8 +433,19 @@ internal static class WishService
         return CardIndex.NameOf(card);
     }
 
-    internal static void ResetUtterance()
+    /// <summary>这张牌是不是已经在愿望表里（等下一次给牌）。</summary>
+    public static bool IsGranted(CardModel card)
     {
+        lock (Gate) return Granted.Any(w => w.Id.Equals(card.Id));
+    }
+
+    /// <summary>这张牌是不是本房间已经兑现过了。</summary>
+    public static bool IsFulfilledHere(CardModel card)
+    {
+        lock (Gate) return FulfilledThisRoom.Contains(card.Id.ToString());
+    }
+
+    internal static void ResetUtterance()    {
         lock (UtteranceGate) UtteranceSeen.Clear();
         HintShownForUtterance = null;
     }
@@ -574,17 +632,19 @@ internal static class WishService
         {
             var poolSet = pool.ToHashSet();
             var banned = blacklist.ToHashSet();
+            var foreign = WishConfig.AllowForeignCards;
 
             lock (Gate)
             {
                 foreach (var candidate in Granted.OrderByDescending(WishStats.ChanceOf).ThenByDescending(WishStats.SeqOf).ToList())
                 {
                     if (banned.Contains(candidate.CanonicalInstance)) continue;
-                    if (!poolSet.Contains(candidate.CanonicalInstance)) continue;
-                    if (candidate.Rarity == CardRarity.Basic) continue;
+                    // 默认只换「这个货位本来就可能出的牌」；放开了「本局不该出现的牌」之后连货位规则也不看。
+                    if (!foreign && !poolSet.Contains(candidate.CanonicalInstance)) continue;
+                    if (!foreign && candidate.Rarity == CardRarity.Basic) continue;
 
-                    if (type.HasValue && candidate.Type != type.Value) continue;
-                    if (rarity.HasValue && candidate.Rarity != rarity.Value) continue;
+                    if (!foreign && type.HasValue && candidate.Type != type.Value) continue;
+                    if (!foreign && rarity.HasValue && candidate.Rarity != rarity.Value) continue;
 
                     wish = candidate;
                     Granted.Remove(candidate);
@@ -778,26 +838,14 @@ internal static class WishService
     }
 
     /// <summary>
-    /// 卡牌真的塞进池子/货位的那一刻才说「此事已成。」。
-    /// 许愿当下只说「应了」——免得玩家听到「已成」却发现什么都没来。
+    /// 卡牌真的塞进池子/货位的那一刻：报一句「已换好」。
+    /// 「此事已成。」归许愿当下的 WinsGranted 用，两条提示各管一件事，别混。
     /// </summary>
     private static void AnnounceCardDone(CardModel card)
     {
         try
         {
-            var name = CardIndex.NameOf(card);
-            string text;
-            try
-            {
-                var line = Ui.Phrase.Text("monsters", "KNOWLEDGE_DEMON.moves.CURSE_OF_KNOWLEDGE.doneLine");
-                text = $"{name} —— {line ?? "已兑现"}";
-            }
-            catch
-            {
-                text = $"{name} —— 已兑现";
-            }
-
-            Ui.Say.Show(text, 2.0f);
+            Ui.Say.Show($"{CardIndex.NameOf(card)} —— 已换好，就在这次的牌里", 2.4f);
         }
         catch (Exception ex)
         {
@@ -1146,7 +1194,8 @@ internal static class WishService
                 try
                 {
                     var pool = player?.Character?.CardPool;
-                    if (pool != null && !pool.AllCards.Any(c => c.Id.Equals(candidate.Id))) continue;
+                    if (!WishConfig.AllowForeignCards && pool != null &&
+                        !pool.AllCards.Any(c => c.Id.Equals(candidate.Id))) continue;
                 }
                 catch
                 {
@@ -1179,13 +1228,18 @@ internal static class WishService
 
     private static bool Eligible(Player player, CardCreationOptions options, CardModel wish, List<CardCreationResult> list)
     {
+        var foreign = WishConfig.AllowForeignCards;
+
         // 基础牌不进奖励池：这条跟「老板/奖励」的原始规则一致，别让它在三选一里冒出来。
-        if (wish.Rarity == CardRarity.Basic && !WishConfig.AllowBasicCards) return false;
+        if (!foreign && wish.Rarity == CardRarity.Basic && !WishConfig.AllowBasicCards) return false;
 
         foreach (var existing in list)
         {
             if (existing?.Card?.Id.Equals(wish.Id) == true) return false;
         }
+
+        // 放开了「本局不该出现的牌」：不看卡池，直接塞。
+        if (foreign) return true;
 
         try
         {

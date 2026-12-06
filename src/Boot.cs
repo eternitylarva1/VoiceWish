@@ -147,6 +147,8 @@ public partial class Boot : Node
                 var asr = new VoskAsr();
                 asr.Load(modelPath, null);
                 _asr = asr;
+                // 拼音表（同音拟合）先读进内存，别等到第一次念牌时才现读——那一下要卡掉一秒。
+                Pinyin.Preload();
                 Log.Info("语音服务就绪");
             }
             catch (Exception ex)
@@ -183,6 +185,7 @@ public partial class Boot : Node
     {
         HandleKeys();
         TickHud();
+        RewardScreenPatch.Tick();
         RoomScopeWatcher.EnsureAttached();
         Ui.MicProbe.Tick(WishConfig.MicTest);
 
@@ -648,13 +651,16 @@ public partial class Boot : Node
     }
 
     /// <summary>
-    /// 许愿应验：这里只是「记下了」，真正塞进牌池那一刻才由 WishService 说「此事已成。」。
+    /// 许愿应验：屏幕上说「此事已成。」——这是这个 mod 一直以来的固定说法，别改。
+    /// 牌真正塞进来那一刻另有一条「已换好」的提示，两者各管一件事。
     /// </summary>
     private static void OnWishGranted(CardModel card)
     {
         var name = CardIndex.NameOf(card);
+        var line = DoneLine();
+        var done = $"{name} —— {line ?? "此事已成。"}";
 
-        // 第一次许愿成功时顺带说一句：默认不需要前后缀，想玩「打击爹」可以去设置里加。
+        // 第一次许愿成功时顺带说一句：默认要带暗号，想改去哪儿改。
         if (!WishConfig.TriggerHintShown)
         {
             WishConfig.TriggerHintShown = true;
@@ -662,11 +668,24 @@ public partial class Boot : Node
             var tip = WishConfig.RequireTrigger
                 ? $"想换暗号（现在是「{WishConfig.TriggerWord}」）：设置 → 语音许愿 → 前后缀"
                 : "想让许愿带点仪式感：设置 → 语音许愿 → 前后缀";
-            Say.ShowColored($"应了：{name}\n{tip}", 3.4f, Say.Gold);
+            Say.ShowColored($"{done}\n{tip}", 3.4f, Say.Gold);
             return;
         }
 
-        Say.Show($"应了：{name}\n等下一次给牌", 1.8f);
+        Say.Show(done, 2.6f);
+    }
+
+    /// <summary>知识恶魔那句「此事已成。」；取不到文案时退回字面。</summary>
+    internal static string? DoneLine()
+    {
+        try
+        {
+            return Ui.Phrase.Text("monsters", "KNOWLEDGE_DEMON.moves.CURSE_OF_KNOWLEDGE.doneLine");
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     /// <summary>许愿落空：不再说「不可能！」，改成「它没来」那一类——暗示是诚意/运气，不是不可能。</summary>

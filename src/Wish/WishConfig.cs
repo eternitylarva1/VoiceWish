@@ -35,6 +35,13 @@ internal static class WishConfig
     /// </summary>
     public static bool AllowBasicCards { get; internal set; }
 
+    /// <summary>
+    /// 是否允许许「本局本来不会出现的牌」——别的角色的牌、不在当前卡池里的牌，
+    /// 甚至是状态/诅咒。默认关：许了发不出去只会挂在愿望表里。
+    /// 打开后许愿不再看卡池归属，念叨什么就能塞什么（基础牌仍然单独受 AllowBasicCards 管）。
+    /// </summary>
+    public static bool AllowForeignCards { get; internal set; }
+
     /// <summary>战斗里（含战斗奖励界面）是否允许念牌许愿。</summary>
     public static bool AllowCombatCards { get; internal set; } = true;
 
@@ -182,6 +189,9 @@ internal static class WishConfig
                     case "allowbasiccards":
                         AllowBasicCards = ParseBool(value, AllowBasicCards);
                         break;
+                    case "allowforeigncards":
+                        AllowForeignCards = ParseBool(value, AllowForeignCards);
+                        break;
                     case "allowcombatcards":
                         AllowCombatCards = ParseBool(value, AllowCombatCards);
                         break;
@@ -297,6 +307,7 @@ internal static class WishConfig
         AllowShop = true;
         AllowRandomGeneration = true;
         AllowBasicCards = false;
+        AllowForeignCards = false;
         AllowCombatCards = true;
         AllowTreasureRelic = true;
         AllowEliteRelic = true;
@@ -340,6 +351,8 @@ internal static class WishConfig
         "allowRandomGeneration=true\n" +
         "# 是否允许许基础牌（打击/防御这类只在本局初始牌组里的牌）；默认关，它们不进任何卡池\n" +
         "allowBasicCards=false\n" +
+        "# 是否允许许「本局本来不会出现的牌」：别的角色的牌、不在当前卡池里的牌，甚至状态/诅咒；默认关\n" +
+        "allowForeignCards=false\n" +
         "# 战斗里（含战斗奖励界面）是否允许念牌许愿\n" +
         "allowCombatCards=true\n" +
         "# 宝箱房：开箱那件遗物能不能许愿\n" +
@@ -432,6 +445,8 @@ internal static class WishConfig
                 $"allowRandomGeneration={Bool(AllowRandomGeneration)}\n" +
                 "# 是否允许许基础牌（打击/防御这类只在本局初始牌组里的牌）；默认关，它们不进任何卡池\n" +
                 $"allowBasicCards={Bool(AllowBasicCards)}\n" +
+                "# 是否允许许「本局本来不会出现的牌」：别的角色的牌、不在当前卡池里的牌，甚至状态/诅咒；默认关\n" +
+                $"allowForeignCards={Bool(AllowForeignCards)}\n" +
                 "# 战斗里（含战斗奖励界面）是否允许念牌许愿\n" +
                 $"allowCombatCards={Bool(AllowCombatCards)}\n" +
                 "# 宝箱房：开箱那件遗物能不能许愿\n" +
@@ -507,6 +522,7 @@ internal static class WishConfig
             $"商店：{(AllowShop ? "开" : "关")}",
             $"随机生成：{(AllowRandomGeneration ? "开" : "关")}",
             $"基础牌：{(AllowBasicCards ? "开" : "关")}",
+            $"本局没有的牌：{(AllowForeignCards ? "开" : "关")}",
             $"战斗念牌：{(AllowCombatCards ? "开" : "关")}",
             $"宝箱遗物：{(AllowTreasureRelic ? "开" : "关")}",
             $"精英遗物：{(AllowEliteRelic ? "开" : "关")}",

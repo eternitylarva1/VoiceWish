@@ -42,6 +42,12 @@ public sealed class WishModConfig : SimpleModConfig
         set => Store(WishConfig.AllowBasicCards, value, v => WishConfig.AllowBasicCards = v);
     }
 
+    public static bool 允许许本局不该出现的牌
+    {
+        get => WishConfig.AllowForeignCards;
+        set => Store(WishConfig.AllowForeignCards, value, v => WishConfig.AllowForeignCards = v);
+    }
+
     [ConfigSection("遗物许愿")]
     public static bool 宝箱里的遗物
     {

@@ -27,6 +27,15 @@ internal static class Pinyin
         }
     }
 
+    /// <summary>
+    ///     开局就把它读进内存。原来第一次匹配才懒加载，那一瞬间要读 2.6 万字，
+    ///     恰好落在「说完等出字」的窗口里，体感就是第一句话特别慢。
+    /// </summary>
+    public static void Preload()
+    {
+        EnsureLoaded();
+    }
+
     private static void EnsureLoaded()
     {
         if (_tried) return;

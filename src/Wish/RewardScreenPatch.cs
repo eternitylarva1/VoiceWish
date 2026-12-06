@@ -172,8 +172,10 @@ internal static class RewardScreenPatch
 
         try
         {
+            // 默认只换「本角色卡池里有的牌」；设置里放开了「本局不该出现的牌」之后这层不拦，
+            // 否则界面开着时念出来的别的角色的牌会在这儿被挡掉，表现就是「应了但没换」。
             var pool = player.Character?.CardPool;
-            if (pool != null && !pool.AllCards.Any(c => c.Id.Equals(wish.Id)))
+            if (!WishConfig.AllowForeignCards && pool != null && !pool.AllCards.Any(c => c.Id.Equals(wish.Id)))
             {
                 reason = "不在当前角色卡池里";
                 return false;
@@ -201,6 +203,32 @@ internal static class RewardScreenPatch
         Log.Info($"奖励界面当场替换：第 {slot + 1} 张 → {CardIndex.NameOf(wish)}{(card.IsUpgraded ? "（升级）" : "")}");
         return true;
     }
+
+    /// <summary>
+    ///     界面开着、愿望才刚许下（或者刚才没换成功）时兜一手：每隔一小会儿再看一眼。
+    ///     只有真的有待兑现愿望才会动手，换完就把愿望从列表里取走，不会循环替换。
+    /// </summary>
+    public static void Tick()
+    {
+        try
+        {
+            if (WishService.Pending <= 0) return;
+
+            var now = Time.GetTicksMsec();
+            if (now - _lastSweepMs < 700) return;
+            _lastSweepMs = now;
+
+            var screen = Current();
+            if (screen == null) return;
+            TrySwapOnScreen(screen, "界面常驻");
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"奖励界面常驻检查失败：{ex.Message}");
+        }
+    }
+
+    private static double _lastSweepMs;
 
     private static void TrySwapOnScreen(NCardRewardSelectionScreen screen, string when)
     {
