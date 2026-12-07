@@ -79,6 +79,12 @@ internal static class WishConfig
     /// <summary>是否把麦克风的声音回放出来（默认关；开着会听到自己的声音）。</summary>
     public static bool MonitorMic { get; internal set; }
 
+    /// <summary>
+    /// 用哪支麦克风：存设备名，空字符串 = 跟随系统默认设备。
+    /// 设置面板里的「选择麦克风」改这个；下一帧就切，不用重启游戏。
+    /// </summary>
+    public static string InputDevice { get; internal set; } = "";
+
     /// <summary>是否在屏幕左侧显示面板。</summary>
     public static bool ShowPanel { get; internal set; } = true;
 
@@ -220,6 +226,9 @@ internal static class WishConfig
                     case "monitormic":
                         MonitorMic = ParseBool(value, MonitorMic);
                         break;
+                    case "inputdevice":
+                        InputDevice = value;
+                        break;
                     case "showpanel":
                         ShowPanel = ParseBool(value, ShowPanel);
                         break;
@@ -318,6 +327,7 @@ internal static class WishConfig
         TriggerWord = "爹";
         TriggerPlacement = TriggerPlacement.后置;
         MonitorMic = false;
+        InputDevice = "";
         ShowPanel = true;
         ListenEnabled = true;
         MicTest = false;
@@ -370,6 +380,8 @@ internal static class WishConfig
         "# 触发词位置：后置 / 前置 / 前后都行\n" +
         "triggerPlacement=后置\n" +
         "# 是否回放麦克风（默认关；开着会听到自己的声音，只在调试时用）\n" +
+        "# 用哪支麦克风：留空 = 跟随系统默认；设备名可以从设置面板的「选择麦克风」里挑\n" +
+        "inputDevice=\n" +
         "monitorMic=false\n" +
         "# 是否显示左侧面板\n" +
         "showPanel=true\n" +
@@ -463,6 +475,8 @@ internal static class WishConfig
                 "# 触发词位置：后置 / 前置 / 前后都行\n" +
                 $"triggerPlacement={TriggerPlacement}\n" +
                 "# 是否回放麦克风（默认关；开着会听到自己的声音，只在调试时用）\n" +
+                "# 用哪支麦克风：留空 = 跟随系统默认\n" +
+                $"inputDevice={InputDevice}\n" +
                 $"monitorMic={Bool(MonitorMic)}\n" +
                 "# 是否显示左侧面板\n" +
                 $"showPanel={Bool(ShowPanel)}\n" +
@@ -528,6 +542,7 @@ internal static class WishConfig
             $"精英遗物：{(AllowEliteRelic ? "开" : "关")}",
             $"事件遗物：{(AllowEventRelic ? "开" : "关")}",
             $"触发词：{(RequireTrigger ? TriggerWord + "（" + TriggerPlacement + "）" : "关")}",
+            $"麦克风：{(InputDevice.Length == 0 ? "系统默认" : InputDevice)}",
             $"回放麦克风：{(MonitorMic ? "开" : "关")}",
             $"显示面板：{(ShowPanel ? "开" : "关")}",
             $"许愿开关：{(ListenEnabled ? "开" : "关")}",

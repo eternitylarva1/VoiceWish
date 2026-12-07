@@ -136,6 +136,12 @@ public sealed class WishModConfig : SimpleModConfig
     }
 
     [ConfigSection("声音")]
+    [ConfigButton("选择麦克风")]
+    public static void 打开麦克风选择()
+    {
+        Ui.MicPicker.Open();
+    }
+
     [ConfigButton("测试麦克风")]
     public static void 打开麦克风测试()
     {

@@ -100,9 +100,15 @@ public partial class Boot : Node
             Log.Info($"音频输入开关：{input}");
             if (!input)
             {
-                _fatal = "音频输入未启用：请在游戏根目录 override.cfg 写 [audio] driver/enable_input=true 后重启";
+                // 引擎在模组之前就读完了 override.cfg，所以这一次救不回来 —— 但可以替玩家写好，让他重启一次。
+                var ok = OverrideCfg.TryEnableInput(out var how);
+                Log.Warn($"音频输入没开：{how}");
+                _fatal = ok
+                    ? "第一次用：已经帮你在游戏根目录的 override.cfg 里打开音频输入\n重启一次游戏就能用（之后不会再提示）"
+                    : $"音频输入未启用：{how}\n请手动在游戏根目录 override.cfg 写 [audio] driver/enable_input=true 后重启";
                 _hud.SetState(_fatal);
                 Log.Error(_fatal);
+                try { Say.ShowColored(_fatal, 14f, Say.Gold); } catch { /* 主菜单上弹个大的，别让人只在日志里找 */ }
                 return;
             }
 
