@@ -182,7 +182,8 @@ public partial class Boot : Node
                      Path.Combine(AppContext.BaseDirectory, "models", "vosk-model-small-cn-0.22")
                  })
         {
-            if (Directory.Exists(candidate)) return candidate;
+            // 路径里带中文的话 libvosk 打不开（它按 ANSI 开文件），先搬到 %TEMP% 的英文副本。
+            if (Directory.Exists(candidate)) return ModelPathGuard.EnsureAscii(candidate);
         }
         return null;
     }

@@ -8,7 +8,11 @@ namespace VoiceWish.Ui;
 
 /// <summary>
 /// 选麦克风的小窗（设置面板 → 声音 → 选择麦克风）。
-/// 列出系统里所有的输入设备，点一下就切过去并写进配置；下一局开机就按这支开流。
+/// 列出系统里所有的输入设备，点一下只写进配置，重启游戏后生效。
+/// 为什么不当场切：游戏的音频后端是 MegaCrit 换过的 FMOD 驱动，采集流开着的时候
+/// 调 AudioServer.SetInputDevice 会让驱动拆掉旧端点再建新的，混音线程还在读旧对象，
+/// 直接原生访问违例（进程消失、日志断在半句、C# 侧拦不到）。实测两台机器上必崩。
+/// 开机路径是安全的：先按配置切设备、再开流，那时候还没有任何采集流。
 /// 之所以自己画：BaseLib 的下拉框只吃 enum，设备名是动态字符串，塞不进去。
 /// </summary>
 internal sealed partial class MicPicker : CanvasLayer
@@ -136,7 +140,7 @@ internal sealed partial class MicPicker : CanvasLayer
 
         box.AddChild(Divider());
 
-        _hint = MakeLabel("点一支就切过去，记进配置，下次开机还用它。", 11, new Color(0.55f, 0.55f, 0.65f));
+        _hint = MakeLabel("点一支记进配置，重启游戏后生效（运行中切设备会让游戏崩溃，所以这里不当场切换）。", 11, new Color(0.55f, 0.55f, 0.65f));
         _hint.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         box.AddChild(_hint);
 
@@ -199,7 +203,7 @@ internal sealed partial class MicPicker : CanvasLayer
         {
             Text = prefix + label,
             Alignment = HorizontalAlignment.Left,
-            TooltipText = inUse ? "现在正在用这支" : (saved ? "配置里记的是这支（重启后用它）" : "点一下切过去"),
+            TooltipText = inUse ? "现在正在用这支" : (saved ? "配置里记的是这支（重启后用它）" : "点一下记下这支，重启游戏后生效"),
             CustomMinimumSize = new Vector2(0f, 30f),
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             Disabled = saved
@@ -216,22 +220,21 @@ internal sealed partial class MicPicker : CanvasLayer
         return string.Equals(saved, current, StringComparison.Ordinal) ? now : $"{now}（配置里记的是 {saved}）";
     }
 
-    /// <summary>选中一支：切 → 写配置 → 重启麦克风 → 重排。</summary>
+    /// <summary>
+    ///     选中一支：只写配置，不碰运行中的音频设备，重启游戏后生效。
+    ///     以前的版本在这里当场 SetInputDevice + 重启采集流，会让 FMOD 音频驱动原生崩溃，
+    ///     整局连同存档一起没了 —— 那点「不用重启」的便利不值得。
+    /// </summary>
     private void Choose(string value)
     {
-        if (!MicCapture.SwitchTo(value, out var why))
-        {
-            if (_hint != null) _hint.Text = $"切不过去：{why}";
-            return;
-        }
-
-        WishConfig.InputDevice = MicCapture.IsDefaultDevice(value) ? "" : value.Trim();
+        var target = MicCapture.IsDefaultDevice(value) ? "" : value.Trim();
+        WishConfig.InputDevice = target;
         WishConfig.Save();
-        MicCapture.RestartCurrent();
 
-        var shown = WishConfig.InputDevice.Length == 0 ? "系统默认" : WishConfig.InputDevice;
-        Log.Info($"选好了麦克风：{shown}");
-        if (_hint != null) _hint.Text = $"已切到 {shown}。要是没声音，点「重新扫描」或进麦克风测试看音量条。";
+        var shown = target.Length == 0 ? "系统默认" : target;
+        Log.Info($"选了麦克风（重启游戏后生效）：{shown}");
+        if (_hint != null)
+            _hint.Text = $"已记下 {shown}。重启游戏后才会用它 —— 运行中切设备会让游戏崩溃，所以这里不当场切换。";
 
         Refresh();
     }

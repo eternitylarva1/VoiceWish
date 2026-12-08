@@ -145,7 +145,12 @@ internal sealed class MicCapture : IDisposable
     public static bool IsDefaultDevice(string? name) =>
         string.IsNullOrWhiteSpace(name) || name!.Trim().Equals("Default", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>切到某支麦克风（空 / "Default" = 跟随系统）。切完要 <see cref="Restart"/> 才真正换。</summary>
+    /// <summary>
+    ///     切到某支麦克风（空 / "Default" = 跟随系统）。
+    ///     ⚠ 只能在「还没开采集流」的时候调（也就是 TryStart 里、_player 建出来之前）。
+    ///     采集流开着的时候切，FMOD 音频驱动会在拆旧端点/建新端点的过程中崩掉整个进程。
+    ///     运行中改设备一律走「写配置 + 重启游戏」。
+    /// </summary>
     public static bool SwitchTo(string? name, out string? error)
     {
         error = null;
@@ -191,24 +196,9 @@ internal sealed class MicCapture : IDisposable
         else Log.Info($"按配置用麦克风：{want}");
     }
 
-    /// <summary>换设备之后重启播放器，让它按新设备重新开流。</summary>
-    public void Restart()
-    {
-        Resampler.Clear();
-        Capture?.ClearBuffer();
-        if (!GodotObject.IsInstanceValid(_player))
-        {
-            Log.Warn("麦克风播放器不在了，重启跳过");
-            return;
-        }
-
-        _player!.Stop();
-        _player.Play();
-        Log.Info($"麦克风已重启，输入设备：{CurrentDevice}");
-    }
-
-    /// <summary>设置面板里切完设备后调用（找不到实例就什么都不做）。</summary>
-    public static void RestartCurrent() => _current?.Restart();
+    // 这里原本有 Restart() / RestartCurrent()：给「设置面板里热切设备」用的，
+    // 会在采集流开着的时候 Stop/Play 重开流，配合 SetInputDevice 直接把 FMOD 驱动搞崩。
+    // 现在切设备只写配置、重启游戏生效，这两个入口一并去掉，免得以后又被人接回去。
 
     private static int EnsureBus()
     {

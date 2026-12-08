@@ -9,6 +9,7 @@ src/obj/
 # 打包输出（build.ps1 生成，含 42MB 模型与 45MB 原生库）
 dist/
 mods_staged/
+build/
 
 # 原生库与二进制（由 Vosk NuGet 包还原，不入库）
 *.dll
