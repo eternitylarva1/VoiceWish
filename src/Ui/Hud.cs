@@ -25,6 +25,8 @@ internal sealed partial class Hud : CanvasLayer
     private const float GripSize = 15f;
 
     private PanelContainer? _panel;
+    private PanelContainer? _onboarding;
+    private Label? _onboardingText;
     private ResizeGrip? _grip;
     private VBoxContainer? _box;
     private Label? _state;
@@ -44,11 +46,94 @@ internal sealed partial class Hud : CanvasLayer
 
     public bool Collapsed { get; private set; }
 
+    /// <summary>新手提示条上「去选麦克风」按下去要做什么（由 Boot 接）。</summary>
+    public Action? OnOpenPicker { get; set; }
+
+    /// <summary>新手提示条上「知道了」按下去要做什么（由 Boot 接：记成看过、写盘）。</summary>
+    public Action? OnDismissOnboarding { get; set; }
+
+    public bool OnboardingVisible => _onboarding != null && _onboarding.Visible;
+
     public Hud()
     {
         Layer = 95;
         Name = "VoiceWishHud";
         Build();
+        BuildOnboarding();
+    }
+
+    /// <summary>
+    ///     左上角那条新手提示：一进游戏就挂在面板上方，直到玩家点「知道了」或者第一次念成功。
+    ///     不是弹窗 —— 弹窗要玩家点一下才能继续，第一次装 mod 的人多半连面板在哪都不知道，
+    ///     写在那儿一直看得见反而更快。
+    /// </summary>
+    private void BuildOnboarding()
+    {
+        var panel = new PanelContainer { Name = "VoiceWishOnboarding", Visible = false };
+        panel.SetAnchorsPreset(Control.LayoutPreset.TopLeft);
+        panel.Position = new Vector2(12f, 10f);
+
+        var style = new StyleBoxFlat
+        {
+            BgColor = new Color(0.06f, 0.05f, 0.1f, 0.88f),
+            BorderColor = new Color(0.6f, 0.5f, 0.9f, 0.8f),
+            ContentMarginLeft = 12,
+            ContentMarginRight = 12,
+            ContentMarginTop = 9,
+            ContentMarginBottom = 9
+        };
+        style.SetBorderWidthAll(1);
+        style.SetCornerRadiusAll(8);
+        panel.AddThemeStyleboxOverride("panel", style);
+
+        var box = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        box.AddThemeConstantOverride("separation", 7);
+
+        _onboardingText = MakeLabel(13, new Color(0.93f, 0.91f, 1f));
+        _onboardingText.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _onboardingText.CustomMinimumSize = new Vector2(430f, 0f);
+
+        var row = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        row.AddThemeConstantOverride("separation", 8);
+
+        var pick = MakeButton("去选麦克风", 13, new Color(0.7f, 0.95f, 0.78f), 90f);
+        pick.TooltipText = "打开麦克风列表；选完要重启游戏才生效";
+        pick.Pressed += () =>
+        {
+            try { OnOpenPicker?.Invoke(); }
+            catch (Exception ex) { Log.Warn("打开麦克风选择失败：" + ex.Message); }
+        };
+
+        var ok = MakeButton("知道了", 13, new Color(0.82f, 0.82f, 0.92f), 70f);
+        ok.TooltipText = "收起这条提示（以后可以在设置里让它再出现）";
+        ok.Pressed += () =>
+        {
+            HideOnboarding();
+            try { OnDismissOnboarding?.Invoke(); }
+            catch (Exception ex) { Log.Warn("记录新手提示状态失败：" + ex.Message); }
+        };
+
+        row.AddChild(pick);
+        row.AddChild(ok);
+
+        box.AddChild(_onboardingText);
+        box.AddChild(row);
+        panel.AddChild(box);
+        AddChild(panel);
+
+        _onboarding = panel;
+    }
+
+    public void ShowOnboarding(string text)
+    {
+        if (_onboarding == null) return;
+        if (_onboardingText != null && _onboardingText.Text != text) _onboardingText.Text = text;
+        if (!_onboarding.Visible) _onboarding.Visible = true;
+    }
+
+    public void HideOnboarding()
+    {
+        if (_onboarding != null && _onboarding.Visible) _onboarding.Visible = false;
     }
 
     private void Build()

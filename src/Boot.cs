@@ -60,6 +60,7 @@ public partial class Boot : Node
     private double _lastDiagMs;
     private double _keyPanelAt, _keyListenAt, _keyClearAt, _keyUndoAt, _keyStatsAt;
     private bool _menuCleared = true;
+    private bool _onboardingLogged;
     private bool _windowOpen;
     private double _suppressUntil;
 
@@ -91,6 +92,8 @@ public partial class Boot : Node
             _hud = new Hud();
             GetTree().Root.AddChild(_hud);
             _hud.SetState("语音许愿：启动中…");
+            _hud.OnOpenPicker = OpenMicPicker;
+            _hud.OnDismissOnboarding = MarkMicHintSeen;
             Log.Info("HUD 已创建");
 
             WishService.WishGranted += OnWishGranted;
@@ -192,6 +195,7 @@ public partial class Boot : Node
     {
         HandleKeys();
         TickHud();
+        TickOnboarding();
         RewardScreenPatch.Tick();
         RoomScopeWatcher.EnsureAttached();
         Ui.MicProbe.Tick(WishConfig.MicTest);
@@ -221,14 +225,6 @@ public partial class Boot : Node
             return;
         }
         _menuCleared = false;
-
-        // 第一次进对局提一句：先确认麦克风有没有声音。
-        if (!WishConfig.MicHintShown)
-        {
-            WishConfig.MicHintShown = true;
-            WishConfig.Save();
-            Ui.Say.ShowColored("第一次用？念一句试试；没反应就去设置 → 语音许愿 → 打开「麦克风测试」", 3.6f, Ui.Say.SkyBlue);
-        }
 
         // 词库跟着房间走：战斗/奖励只有卡名，宝箱只有遗物名，商店与精英战斗两样都有。
         // 只在该变的时候重建（重建识别器有几百毫秒代价，不能每帧做）。
@@ -570,7 +566,12 @@ public partial class Boot : Node
             if (WishConfig.MicTest) Ui.MicProbe.SetPartial(partial);
             var canonical = WishService.OnHeard(partial, _cards, _relics, isFinal: false);
             // 认出来了就把显示换成标准写法：听成「肚魔形态」也只显示「恶魔形态」。
-            if (canonical != null) _hud?.SetHeard(canonical);
+            if (canonical != null)
+            {
+                _hud?.SetHeard(canonical);
+                // 念对过一次，说明麦克风这条路是通的，新手提示就可以收了。
+                MarkMicHintSeen();
+            }
         }
 
         var finals = 0;
@@ -582,6 +583,7 @@ public partial class Boot : Node
             Log.Info($"听到：{text}" + (lag >= 0 ? $"（说完到成句约 {lag}ms）" : ""));
             var canonical = WishService.OnHeard(text, _cards, _relics, isFinal: true);
             _hud?.SetHeard(canonical ?? text);
+            if (canonical != null) MarkMicHintSeen();
             if (WishConfig.MicTest)
             {
                 Ui.MicProbe.PushFinal(text, canonical);
@@ -620,6 +622,70 @@ public partial class Boot : Node
             Ui.MicProbe.PushFinal(text);
             Ui.MicProbe.SetPartial(string.Empty);
         }
+    }
+
+    /// <summary>
+    /// 新手引导：第一次装好的人根本不知道要先去选麦克风，进游戏念半天没反应就以为坏了。
+    /// 所以在左上角常驻一条，写着「第一步做什么」；点「知道了」或者第一次念对牌之后才收起来。
+    /// </summary>
+    private void TickOnboarding()
+    {
+        if (_hud == null) return;
+        if (WishConfig.MicHintShown)
+        {
+            if (_hud.OnboardingVisible) _hud.HideOnboarding();
+            return;
+        }
+        if (_hud.OnboardingVisible) return;
+        var text = OnboardingText();
+        _hud.ShowOnboarding(text);
+        if (!_onboardingLogged)
+        {
+            _onboardingLogged = true;
+            Log.Info("新手提示已显示：" + text.Replace("\n", " / "));
+        }
+    }
+
+    private static string OnboardingText()
+    {
+        var lines = new List<string> { "第一次用语音许愿？三步走：" };
+
+        var device = SafeCurrentDevice();
+        if (string.IsNullOrEmpty(device))
+            lines.Add("① 点「去选麦克风」，挑你在用的那支 —— 选完要重启一次游戏才生效");
+        else if (MicCapture.IsDefaultDevice(device))
+            lines.Add("① 现在跟着系统默认麦克风走。想指定哪一支，点「去选麦克风」，换完重启游戏才生效");
+        else
+            lines.Add($"① 现在用的是「{device}」。要换就点「去选麦克风」，换完重启游戏才生效");
+
+        var demo = WishConfig.RequireTrigger && !string.IsNullOrEmpty(WishConfig.TriggerWord)
+            ? $"「打击{WishConfig.TriggerWord}」"
+            : "「打击」";
+        lines.Add($"② 进战斗后对着麦克风念{demo}，念对了屏幕上会浮字");
+        lines.Add("③ 没反应：设置 → 语音许愿 → 打开「麦克风测试」看音量条动没动");
+        return string.Join("\n", lines);
+    }
+
+    private static string SafeCurrentDevice()
+    {
+        try { return MicCapture.CurrentDevice ?? string.Empty; }
+        catch { return string.Empty; }
+    }
+
+    /// <summary>看过就算了：记进配置，之后不再出现（重装/删配置才会回来）。</summary>
+    private void MarkMicHintSeen()
+    {
+        if (WishConfig.MicHintShown) return;
+        WishConfig.MicHintShown = true;
+        WishConfig.Save();
+        _hud?.HideOnboarding();
+        Log.Info("新手提示已收起");
+    }
+
+    private void OpenMicPicker()
+    {
+        try { MicPicker.Open(); }
+        catch (Exception ex) { Log.Error("打开麦克风列表失败：" + ex.Message); }
     }
 
     private void TickHud()
