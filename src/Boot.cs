@@ -368,6 +368,48 @@ public partial class Boot : Node
     private bool _audioSeen;
     private double _micStartedAt = -1;
 
+    // 采集率实测：数一秒里到底收到多少帧，用来校正重采样比（见 MicCapture.Calibrate）。
+    private double _rateWindowStart = -1;
+    private long _rateFrames;
+    private bool _rateLogged;
+
+    /// <summary>
+    ///     每秒数一次「实际收到多少帧」。
+    ///     引擎报的混音率不可信：有一台机器标称 48000，实际按 4 倍速出帧，
+    ///     重采样比照着 48000 算，送进 Vosk 的就是 4 倍速语音 —— 回放能听见，识别一个字都不出。
+    /// </summary>
+    private void MaybeCalibrateRate(MicCapture mic)
+    {
+        var now = Time.GetTicksMsec() / 1000.0;
+        if (_rateWindowStart < 0)
+        {
+            _rateWindowStart = now;
+            _rateFrames = 0;
+            return;
+        }
+
+        var elapsed = now - _rateWindowStart;
+        if (elapsed < 1.0) return;
+
+        var rate = _rateFrames / elapsed;
+        _rateFrames = 0;
+        _rateWindowStart = now;
+        if (rate < 4000) return;
+
+        var note = mic.Calibrate(rate);
+        if (note != null)
+        {
+            Log.Warn(note);
+            FlushStaleAudio();
+            _rateLogged = false;
+            return;
+        }
+
+        if (_rateLogged) return;
+        _rateLogged = true;
+        Log.Info($"实测采集率：{rate:0} 帧/秒（引擎报 {AudioServer.GetMixRate():0}，Vosk 看到的是 {rate / 16000.0:0.##} 倍速）");
+    }
+
     /// <summary>开麦 6 秒还没拿到任何帧，就把可能的原因写进日志（静音/设备/驱动）。</summary>
     private void WarnIfNoAudio()
     {
@@ -419,6 +461,7 @@ public partial class Boot : Node
             var frames = Math.Min(available, 4096);
             var data = mic.Capture.GetBuffer(frames);
             if (data.Length == 0) break;
+            _rateFrames += data.Length;
 
             if (_monoBuffer.Length < data.Length) _monoBuffer = new float[data.Length];
             var peak = 0f;
@@ -451,6 +494,9 @@ public partial class Boot : Node
                 _asr?.Enqueue(_pcmBuffer, count);
             }
         }
+
+        // 每秒量一次实际采集率，比例对不上就地校正（否则送进 Vosk 的是变速音频）。
+        MaybeCalibrateRate(mic);
 
         MaybeFinalizeOnSilence();
 

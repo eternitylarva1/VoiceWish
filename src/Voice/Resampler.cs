@@ -13,9 +13,16 @@ internal sealed class LinearPcm16Resampler
 
     public LinearPcm16Resampler(int sourceRate, int targetRate)
     {
+        SourceRate = sourceRate;
+        TargetRate = targetRate;
         _passthrough = sourceRate == targetRate;
         _step = (double)sourceRate / targetRate;
     }
+
+    /// <summary>构造时认定的源采样率（用来跟实测值比对，见 MicCapture.Calibrate）。</summary>
+    public int SourceRate { get; }
+
+    public int TargetRate { get; }
 
     public int SourceCount => _samples.Count;
 

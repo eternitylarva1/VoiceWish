@@ -25,7 +25,7 @@ internal sealed class MicCapture : IDisposable
     }
 
     public AudioEffectCapture? Capture { get; private set; }
-    public LinearPcm16Resampler Resampler { get; }
+    public LinearPcm16Resampler Resampler { get; private set; }
     public int BusIndex { get; private set; } = -1;
 
     /// <summary>Godot 的音频输入开关（必须为 true 才能拿到麦克风）。</summary>
@@ -63,6 +63,27 @@ internal sealed class MicCapture : IDisposable
     public void Start()
     {
         if (GodotObject.IsInstanceValid(_player)) _player!.Play();
+    }
+
+    /// <summary>
+    ///     用实测的「每秒收到多少帧」校正重采样比。
+    ///     引擎报的混音率不一定等于采集流实际出帧的速度（见过标称 48000、实际按 4 倍速出帧的机器）：
+    ///     比例一旦对不上，送进 Vosk 的就是变速音频，表现是「回放听得见、一个字也识别不出」。
+    ///     这种偏差只能靠实测量纠回来。返回 null 表示不用改。
+    /// </summary>
+    public string? Calibrate(double framesPerSecond)
+    {
+        if (framesPerSecond < 4000) return null;
+
+        var measured = (int)Math.Round(framesPerSecond);
+        var claimed = Resampler.SourceRate;
+        if (Math.Abs(measured - claimed) <= Math.Max(400, claimed * 0.08)) return null;
+
+        var old = Resampler;
+        Resampler = new LinearPcm16Resampler(measured, 16000);
+        old.Clear();
+        Capture?.ClearBuffer();
+        return $"采集率校正：标称 {claimed} → 实测 {measured}（重采样比 {measured / 16000.0:0.###}），旧缓冲已清空";
     }
 
     public void Stop()
