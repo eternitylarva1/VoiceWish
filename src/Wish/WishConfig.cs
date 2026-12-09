@@ -94,19 +94,6 @@ internal static class WishConfig
     /// </summary>
     public static bool MicRateAuto { get; internal set; } = true;
 
-    /// <summary>
-    ///     手动指定采集流的采样率，0 = 不指定。
-    ///     给知道自己设备原生率的人用（比如麦克风固定跑 192000）；填了就以它为准，自动测量不再改比例。
-    /// </summary>
-    public static int MicRateManual { get; internal set; }
-
-    /// <summary>
-    ///     详细诊断日志：每 10 秒打一行采集管线统计（入帧/排空/丢弃/积压峰值/送识别器样本数），
-    ///     并把每条半截结果也记下来。排查「采样率不对 / 识别串字」时开它，出问题一看日志就知道
-    ///     是设备慢、还是我们自己丢了帧、还是比例算错。
-    /// </summary>
-    public static bool VerboseLog { get; internal set; }
-
     /// <summary>是否在屏幕左侧显示面板。</summary>
     public static bool ShowPanel { get; internal set; } = true;
 
@@ -254,12 +241,6 @@ internal static class WishConfig
                     case "micrateauto":
                         MicRateAuto = ParseBool(value, MicRateAuto);
                         break;
-                    case "micratemanual":
-                        if (int.TryParse(value, out var manual) && manual >= 0) MicRateManual = manual;
-                        break;
-                    case "verboselog":
-                        VerboseLog = ParseBool(value, VerboseLog);
-                        break;
                     case "showpanel":
                         ShowPanel = ParseBool(value, ShowPanel);
                         break;
@@ -360,8 +341,6 @@ internal static class WishConfig
         MonitorMic = false;
         InputDevice = "";
         MicRateAuto = true;
-        MicRateManual = 0;
-        VerboseLog = false;
         ShowPanel = true;
         ListenEnabled = true;
         MicTest = false;
@@ -418,11 +397,8 @@ internal static class WishConfig
         "inputDevice=\n" +
         "monitorMic=false\n" +
         "# 采样率：默认实测采集率并自动校正（Godot 的输入混音率等于输出混音率，见 godot#116460）\n" +
-        "# 关掉 = 旧算法，照 AudioServer.get_mix_rate() 算；micRateManual 非 0 则直接用它\n" +
+        "# 关掉 = 旧算法，照 AudioServer.get_mix_rate() 算\n" +
         "micRateAuto=true\n" +
-        "micRateManual=0\n" +
-        "# 详细诊断日志：每 10 秒一行采集管线统计（入帧/排空/丢弃/积压/送识别器样本），排查采样率或串字时开\n" +
-        "verboseLog=false\n" +
         "# 是否显示左侧面板\n" +
         "showPanel=true\n" +
         "# 语音许愿总开关（面板上「开许愿 / 停许愿」按钮切的就是它）\n" +
@@ -519,10 +495,7 @@ internal static class WishConfig
                 $"inputDevice={InputDevice}\n" +
                 $"monitorMic={Bool(MonitorMic)}\n" +
                 "# 采样率：micRateAuto=true 时实测采集率并自动校正；关掉则照 AudioServer.get_mix_rate() 算（旧算法）\n" +
-                "# micRateManual 填非 0 就直接用这个源采样率（比如 192000），自动测量不再改比例\n" +
                 $"micRateAuto={Bool(MicRateAuto)}\n" +
-                $"micRateManual={MicRateManual}\n" +
-                $"verboseLog={Bool(VerboseLog)}\n" +
                 "# 是否显示左侧面板\n" +
                 $"showPanel={Bool(ShowPanel)}\n" +
                 "# 语音许愿总开关（面板上「开许愿 / 停许愿」按钮切的就是它）\n" +

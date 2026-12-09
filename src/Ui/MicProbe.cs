@@ -255,13 +255,12 @@ internal sealed partial class MicProbe : CanvasLayer
             ButtonPressed = WishConfig.MicRateAuto,
             TooltipText = "开：每秒实量采集流给多少帧，比例不对就改（推荐）。\n" +
                           "关：旧算法，直接照引擎混音率算——设备原生率与混音率不一致时，识别会一个字都出不来。\n" +
-                          "Godot 的输入混音率永远等于输出混音率，这是退回旧行为的逃生口。",
+                          "Godot 的输入混音率永远等于输出混音率（godot#116460），这一项是退回旧行为的逃生口。",
             MouseFilter = Control.MouseFilterEnum.Stop
         };
         _rateAuto.Toggled += on =>
         {
             WishConfig.MicRateAuto = on;
-            if (on) WishConfig.MicRateManual = 0;
             WishConfig.Save();
         };
         rateRow.AddChild(_rateAuto);
