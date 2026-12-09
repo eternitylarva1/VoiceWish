@@ -74,6 +74,20 @@ internal sealed class MicCapture : IDisposable
     ///     比例一旦对不上，送进 Vosk 的就是变速音频，表现是「回放听得见、一个字也识别不出」。
     ///     这种偏差只能靠实测量纠回来。返回 null 表示不用改。
     /// </summary>
+    /// <summary>
+    ///     把重采样器的源采样率改成指定值（设置面板里手填、或关掉自动校正时用）。
+    ///     旧缓冲一起清掉：比例变了还留着旧数据，只会把变速的那一截继续送进识别器。
+    /// </summary>
+    public void SetSourceRate(int rate)
+    {
+        if (rate < 4000 || rate == Resampler.SourceRate) return;
+        var old = Resampler;
+        Resampler = new LinearPcm16Resampler(rate, 16000);
+        old.Clear();
+        Capture?.ClearBuffer();
+        _calibrations = 0;
+    }
+
     public string? Calibrate(double framesPerSecond)
     {
         if (framesPerSecond < 4000) return null;

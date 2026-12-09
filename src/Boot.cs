@@ -373,6 +373,49 @@ public partial class Boot : Node
     private long _rateFrames;
     private bool _rateLogged;
 
+    // 采样率设置上一次生效时的样子，用来发现「用户刚在测试窗里改了开关」。
+    private bool _cfgRateAuto = true;
+    private int _cfgRateManual = -1;
+
+    /// <summary>
+    ///     设置里两档采样率算法：
+    ///     自动（实测校正）/ 旧版（直接照 get_mix_rate）/ 手填（用户知道设备原生率）。
+    ///     切了就立刻重设重采样器，不用重启。
+    /// </summary>
+    private void SyncRateConfig(MicCapture mic)
+    {
+        if (mic.Resampler == null) return;
+        var auto = WishConfig.MicRateAuto;
+        var manual = WishConfig.MicRateManual;
+        if (auto == _cfgRateAuto && manual == _cfgRateManual) return;
+        _cfgRateAuto = auto;
+        _cfgRateManual = manual;
+
+        if (manual > 0)
+        {
+            mic.SetSourceRate(manual);
+            FlushStaleAudio();
+            Log.Info($"采集率：手动指定 {manual} Hz（自动校正已停用）");
+            return;
+        }
+
+        if (!auto)
+        {
+            var mix = Math.Max(8000, (int)MathF.Round(AudioServer.GetMixRate()));
+            mic.SetSourceRate(mix);
+            FlushStaleAudio();
+            Log.Info($"采集率：旧算法，照引擎混音率 {mix} Hz（自动校正已关）");
+            return;
+        }
+
+        // 切回自动：先把比例退回引擎值，等下一次测量自己纠。
+        var baseRate = Math.Max(8000, (int)MathF.Round(AudioServer.GetMixRate()));
+        mic.SetSourceRate(baseRate);
+        FlushStaleAudio();
+        _rateStartedAt = -1;
+        Log.Info("采集率：自动校正已开，等一秒实测量比例");
+    }
+
     /// <summary>
     ///     每秒数一次「实际收到多少帧」。
     ///     引擎报的混音率不可信：有一台机器标称 48000，实际按 4 倍速出帧，
@@ -383,6 +426,10 @@ public partial class Boot : Node
         // 无头模式（TestTheSpire）用的是哑音频驱动：帧按假速度来，量出来的东西没意义，
         // 照着它校正反而会把真机的比例改坏。这里直接不参与。
         if (DisplayServer.GetName() == "headless" || AudioServer.GetDriverName() == "Dummy") return;
+
+        // 关掉自动校正、或手填了采样率：都不该再自动改比例。
+        if (!WishConfig.MicRateAuto || WishConfig.MicRateManual > 0) return;
+
 
         var now = Time.GetTicksMsec() / 1000.0;
         if (_rateStartedAt < 0)
@@ -414,6 +461,12 @@ public partial class Boot : Node
                 _rateLogged = true;
                 Log.Info($"实测采集率：{rate:0} 帧/秒（引擎报 {AudioServer.GetMixRate():0}，Vosk 看到的是 {rate / 16000.0:0.##} 倍速）");
             }
+
+            // 测试窗里那行实时读数：标称、实测、当前送进识别器的是几倍速。
+            Ui.MicProbe.SetRateInfo(
+                $"标称 {AudioServer.GetMixRate():0} · 实测 {rate:0} 帧/秒 · " +
+                $"送进识别器 {mic.Resampler.SourceRate / 16000.0:0.##} 倍速" +
+                (WishConfig.MicRateManual > 0 ? $"（手动 {WishConfig.MicRateManual}）" : ""));
         }
 
         _rateFrames = 0;
@@ -435,6 +488,8 @@ public partial class Boot : Node
     {
         var mic = _mic;
         if (mic?.Capture == null) return;
+
+        SyncRateConfig(mic);
 
         var available = mic.Capture.GetFramesAvailable();
         if (available <= 0)

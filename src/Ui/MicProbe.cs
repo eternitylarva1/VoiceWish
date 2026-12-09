@@ -26,6 +26,8 @@ internal sealed partial class MicProbe : CanvasLayer
     private ProgressBar? _bar;
     private Label? _percent;
     private CheckBox? _check;
+    private CheckBox? _rateAuto;
+    private Label? _rateInfo;
     private bool _built;
 
     /// <summary>一条识别记录：原话、归一后的标准名（认出来才有）、触发词是否命中。</summary>
@@ -145,6 +147,14 @@ internal sealed partial class MicProbe : CanvasLayer
         };
     }
 
+    /// <summary>采样率那一行：标称多少、实测多少、Vosk 看到的是几倍速。</summary>
+    public static void SetRateInfo(string text)
+    {
+        if (_instance == null || !GodotObject.IsInstanceValid(_instance)) return;
+        if (_instance._rateInfo == null) return;
+        _instance._rateInfo.Text = text;
+    }
+
     private static MicProbe? Ensure()
     {
         if (_instance != null && GodotObject.IsInstanceValid(_instance)) return _instance;
@@ -233,6 +243,33 @@ internal sealed partial class MicProbe : CanvasLayer
         box.AddChild(_state);
         _latency = MakeLabel("上次成句：—", 13, new Color(0.66f, 0.66f, 0.76f));
         box.AddChild(_latency);
+
+        // 采样率：两套算法可切（旧版照引擎混音率算，新版实测校正）
+        var rateRow = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        rateRow.AddThemeConstantOverride("separation", 10);
+        box.AddChild(rateRow);
+
+        _rateAuto = new CheckBox
+        {
+            Text = "自动校正采集率",
+            ButtonPressed = WishConfig.MicRateAuto,
+            TooltipText = "开：每秒实量采集流给多少帧，比例不对就改（推荐）。\n" +
+                          "关：旧算法，直接照引擎混音率算——设备原生率与混音率不一致时，识别会一个字都出不来。\n" +
+                          "Godot 的输入混音率永远等于输出混音率，这是退回旧行为的逃生口。",
+            MouseFilter = Control.MouseFilterEnum.Stop
+        };
+        _rateAuto.Toggled += on =>
+        {
+            WishConfig.MicRateAuto = on;
+            if (on) WishConfig.MicRateManual = 0;
+            WishConfig.Save();
+        };
+        rateRow.AddChild(_rateAuto);
+
+        _rateInfo = MakeLabel("采样率：等测量…", 12, new Color(0.66f, 0.66f, 0.76f));
+        _rateInfo.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        _rateInfo.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        rateRow.AddChild(_rateInfo);
 
         box.AddChild(Divider());
 

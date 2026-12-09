@@ -85,6 +85,21 @@ internal static class WishConfig
     /// </summary>
     public static string InputDevice { get; internal set; } = "";
 
+    /// <summary>
+    ///     是否实测采集率并自动校正重采样比（默认开）。
+    ///     关掉就是旧算法：直接拿 AudioServer.GetMixRate() 当采集流的采样率。
+    ///     设备原生率与引擎混音率一致时两者等价；不一致时旧算法会把音频按错误的快慢送进识别器
+    ///     （Godot 的输入混音率永远等于输出混音率，见 godotengine/godot#116460）。
+    ///     留这个开关，是为了真出问题时能退回旧行为对照。
+    /// </summary>
+    public static bool MicRateAuto { get; internal set; } = true;
+
+    /// <summary>
+    ///     手动指定采集流的采样率，0 = 不指定。
+    ///     给知道自己设备原生率的人用（比如麦克风固定跑 192000）；填了就以它为准，自动测量不再改比例。
+    /// </summary>
+    public static int MicRateManual { get; internal set; }
+
     /// <summary>是否在屏幕左侧显示面板。</summary>
     public static bool ShowPanel { get; internal set; } = true;
 
@@ -229,6 +244,12 @@ internal static class WishConfig
                     case "inputdevice":
                         InputDevice = value;
                         break;
+                    case "micrateauto":
+                        MicRateAuto = ParseBool(value, MicRateAuto);
+                        break;
+                    case "micratemanual":
+                        if (int.TryParse(value, out var manual) && manual >= 0) MicRateManual = manual;
+                        break;
                     case "showpanel":
                         ShowPanel = ParseBool(value, ShowPanel);
                         break;
@@ -328,6 +349,8 @@ internal static class WishConfig
         TriggerPlacement = TriggerPlacement.后置;
         MonitorMic = false;
         InputDevice = "";
+        MicRateAuto = true;
+        MicRateManual = 0;
         ShowPanel = true;
         ListenEnabled = true;
         MicTest = false;
@@ -383,6 +406,10 @@ internal static class WishConfig
         "# 用哪支麦克风：留空 = 跟随系统默认；设备名可以从设置面板的「选择麦克风」里挑\n" +
         "inputDevice=\n" +
         "monitorMic=false\n" +
+        "# 采样率：默认实测采集率并自动校正（Godot 的输入混音率等于输出混音率，见 godot#116460）\n" +
+        "# 关掉 = 旧算法，照 AudioServer.get_mix_rate() 算；micRateManual 非 0 则直接用它\n" +
+        "micRateAuto=true\n" +
+        "micRateManual=0\n" +
         "# 是否显示左侧面板\n" +
         "showPanel=true\n" +
         "# 语音许愿总开关（面板上「开许愿 / 停许愿」按钮切的就是它）\n" +
@@ -478,6 +505,10 @@ internal static class WishConfig
                 "# 用哪支麦克风：留空 = 跟随系统默认\n" +
                 $"inputDevice={InputDevice}\n" +
                 $"monitorMic={Bool(MonitorMic)}\n" +
+                "# 采样率：micRateAuto=true 时实测采集率并自动校正；关掉则照 AudioServer.get_mix_rate() 算（旧算法）\n" +
+                "# micRateManual 填非 0 就直接用这个源采样率（比如 192000），自动测量不再改比例\n" +
+                $"micRateAuto={Bool(MicRateAuto)}\n" +
+                $"micRateManual={MicRateManual}\n" +
                 "# 是否显示左侧面板\n" +
                 $"showPanel={Bool(ShowPanel)}\n" +
                 "# 语音许愿总开关（面板上「开许愿 / 停许愿」按钮切的就是它）\n" +
