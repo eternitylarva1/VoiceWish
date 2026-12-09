@@ -368,8 +368,8 @@ public partial class Boot : Node
     private bool _audioSeen;
     private double _micStartedAt = -1;
 
-    // 采集率实测：数一秒里到底收到多少帧，用来校正重采样比（见 MicCapture.Calibrate）。
-    private double _rateWindowStart = -1;
+    // 采集率实测：累计若干秒里到底收到多少帧，用来校正重采样比（见 MicCapture.Calibrate）。
+    private double _rateStartedAt = -1;
     private long _rateFrames;
     private bool _rateLogged;
 
@@ -380,34 +380,44 @@ public partial class Boot : Node
     /// </summary>
     private void MaybeCalibrateRate(MicCapture mic)
     {
+        // 无头模式（TestTheSpire）用的是哑音频驱动：帧按假速度来，量出来的东西没意义，
+        // 照着它校正反而会把真机的比例改坏。这里直接不参与。
+        if (DisplayServer.GetName() == "headless" || AudioServer.GetDriverName() == "Dummy") return;
+
         var now = Time.GetTicksMsec() / 1000.0;
-        if (_rateWindowStart < 0)
+        if (_rateStartedAt < 0)
         {
-            _rateWindowStart = now;
+            _rateStartedAt = now;
             _rateFrames = 0;
             return;
         }
 
-        var elapsed = now - _rateWindowStart;
-        if (elapsed < 1.0) return;
+        var elapsed = now - _rateStartedAt;
+        if (elapsed < 2.0) return;
 
+        // 用「累计帧数 / 累计秒数」而不是每秒一窗口：中途卡一下（读盘、切后台）不会把这一秒算成低速，
+        // 也就不会把重采样器改来改去。窗口满 2 秒量一次，量完清零重新累计。
         var rate = _rateFrames / elapsed;
-        _rateFrames = 0;
-        _rateWindowStart = now;
-        if (rate < 4000) return;
+        if (_rateFrames <= 0) { _rateStartedAt = -1; return; }
 
-        var note = mic.Calibrate(rate);
-        if (note != null)
+        if (rate >= 6000 && rate <= 384000)
         {
-            Log.Warn(note);
-            FlushStaleAudio();
-            _rateLogged = false;
-            return;
+            var note = mic.Calibrate(rate);
+            if (note != null)
+            {
+                Log.Warn(note);
+                FlushStaleAudio();
+                _rateLogged = false;
+            }
+            else if (!_rateLogged)
+            {
+                _rateLogged = true;
+                Log.Info($"实测采集率：{rate:0} 帧/秒（引擎报 {AudioServer.GetMixRate():0}，Vosk 看到的是 {rate / 16000.0:0.##} 倍速）");
+            }
         }
 
-        if (_rateLogged) return;
-        _rateLogged = true;
-        Log.Info($"实测采集率：{rate:0} 帧/秒（引擎报 {AudioServer.GetMixRate():0}，Vosk 看到的是 {rate / 16000.0:0.##} 倍速）");
+        _rateFrames = 0;
+        _rateStartedAt = now;
     }
 
     /// <summary>开麦 6 秒还没拿到任何帧，就把可能的原因写进日志（静音/设备/驱动）。</summary>

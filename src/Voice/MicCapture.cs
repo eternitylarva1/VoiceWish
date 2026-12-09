@@ -16,6 +16,9 @@ internal sealed class MicCapture : IDisposable
     /// <summary>当前活着的那一份，设置面板切设备时要用它重启播放器。</summary>
     private static MicCapture? _current;
 
+    /// <summary>做过几次校正。上限 3 次：再改下去多半是测量本身在抖，不是设备真有问题。</summary>
+    private int _calibrations;
+
     public MicCapture(Node owner)
     {
         _owner = owner;
@@ -78,6 +81,12 @@ internal sealed class MicCapture : IDisposable
         var measured = (int)Math.Round(framesPerSecond);
         var claimed = Resampler.SourceRate;
         if (Math.Abs(measured - claimed) <= Math.Max(400, claimed * 0.08)) return null;
+
+        // 离谱的测量值（差六倍以上）一般是卡顿/假驱动造成的，宁可不改：
+        // 改错了会把正常比例也带偏，用户听到的是忽快忽慢。
+        if (measured > claimed * 6 || measured * 6 < claimed) return null;
+        if (_calibrations >= 3) return null;
+        _calibrations++;
 
         var old = Resampler;
         Resampler = new LinearPcm16Resampler(measured, 16000);
