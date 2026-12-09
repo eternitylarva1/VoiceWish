@@ -27,7 +27,6 @@ internal sealed partial class MicProbe : CanvasLayer
     private Label? _percent;
     private CheckBox? _check;
     private CheckBox? _rateAuto;
-    private Label? _rateInfo;
     private bool _built;
 
     /// <summary>一条识别记录：原话、归一后的标准名（认出来才有）、触发词是否命中。</summary>
@@ -147,14 +146,6 @@ internal sealed partial class MicProbe : CanvasLayer
         };
     }
 
-    /// <summary>采样率那一行：标称多少、实测多少、Vosk 看到的是几倍速。</summary>
-    public static void SetRateInfo(string text)
-    {
-        if (_instance == null || !GodotObject.IsInstanceValid(_instance)) return;
-        if (_instance._rateInfo == null) return;
-        _instance._rateInfo.Text = text;
-    }
-
     private static MicProbe? Ensure()
     {
         if (_instance != null && GodotObject.IsInstanceValid(_instance)) return _instance;
@@ -264,11 +255,6 @@ internal sealed partial class MicProbe : CanvasLayer
             WishConfig.Save();
         };
         rateRow.AddChild(_rateAuto);
-
-        _rateInfo = MakeLabel("采样率：等测量…", 12, new Color(0.66f, 0.66f, 0.76f));
-        _rateInfo.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        _rateInfo.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        rateRow.AddChild(_rateInfo);
 
         box.AddChild(Divider());
 

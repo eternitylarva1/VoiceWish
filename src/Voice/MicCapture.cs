@@ -32,22 +32,13 @@ internal sealed class MicCapture : IDisposable
             Log.Info($"引擎报的输入采样率：{inputRate}（输出混音率 {OutputMixRate}），重采样比按输入率算");
     }
 
-    /// <summary>引擎报的输入采样率（get_input_mix_rate），拿不到就退回输出混音率。</summary>
+    /// <summary>引擎报的输入采样率（get_input_mix_rate）；拿不到（0 或离谱）就退回输出混音率。</summary>
     public static int InputMixRate
     {
         get
         {
-            try
-            {
-                var r = (int)MathF.Round(AudioServer.GetInputMixRate());
-                if (r >= 4000) return r;
-            }
-            catch
-            {
-                // 老版本没这个方法就退回混音率
-            }
-
-            return OutputMixRate;
+            var r = (int)MathF.Round(AudioServer.GetInputMixRate());
+            return r >= 4000 ? r : OutputMixRate;
         }
     }
 
@@ -96,25 +87,22 @@ internal sealed class MicCapture : IDisposable
     }
 
     /// <summary>
-    ///     用实测的「每秒收到多少帧」校正重采样比。
-    ///     引擎报的混音率不一定等于采集流实际出帧的速度（见过标称 48000、实际按 4 倍速出帧的机器）：
-    ///     比例一旦对不上，送进 Vosk 的就是变速音频，表现是「回放听得见、一个字也识别不出」。
-    ///     这种偏差只能靠实测量纠回来。返回 null 表示不用改。
-    /// </summary>
-    /// <summary>
-    ///     把重采样器的源采样率改成指定值（设置面板里手填、或关掉自动校正时用）。
+    ///     把重采样器的源采样率改成指定值（关掉自动校正时用）。
     ///     旧缓冲一起清掉：比例变了还留着旧数据，只会把变速的那一截继续送进识别器。
     /// </summary>
     public void SetSourceRate(int rate)
     {
         if (rate < 4000 || rate == Resampler.SourceRate) return;
-        var old = Resampler;
-        Resampler = new LinearPcm16Resampler(rate, 16000);
-        old.Clear();
-        Capture?.ClearBuffer();
         _calibrations = 0;
+        ApplyRate(rate);
     }
 
+    /// <summary>
+    ///     用实测的「每秒收到多少帧」校正重采样比。
+    ///     引擎报的率不一定等于采集流实际出帧的速度（见过标称 48000、实际按 4 倍速出帧的机器）：
+    ///     比例一旦对不上，送进 Vosk 的就是变速音频，表现是「回放听得见、一个字也识别不出」。
+    ///     返回 null 表示不用改。
+    /// </summary>
     public string? Calibrate(double framesPerSecond)
     {
         if (framesPerSecond < 4000) return null;
@@ -127,17 +115,21 @@ internal sealed class MicCapture : IDisposable
         // 改错了会把正常比例也带偏，用户听到的是忽快忽慢。
         if (measured > claimed * 6 || measured * 6 < claimed) return null;
 
-        // 一般只校正 3 次（再多就是测量在抖）。但如果偏差大到 25% 以上，说明之前那次校正是错的
-        // （比如按被积压保护截掉一部分的「排空量」算过），这种必须让它改回来，不能锁死。
-        var grossOff = Math.Abs(measured - claimed) > claimed * 0.25;
-        if (_calibrations >= 3 && !grossOff) return null;
+        // 最多校正 3 次：再多就是测量本身在抖，不是设备有问题。
+        if (_calibrations >= 3) return null;
         _calibrations++;
 
+        ApplyRate(measured);
+        return $"采集率校正：标称 {claimed} → 实测 {measured}（重采样比 {measured / 16000.0:0.###}），旧缓冲已清空";
+    }
+
+    /// <summary>换掉重采样器并把旧缓冲清干净（比例变了，旧数据不能连着用）。</summary>
+    private void ApplyRate(int rate)
+    {
         var old = Resampler;
-        Resampler = new LinearPcm16Resampler(measured, 16000);
+        Resampler = new LinearPcm16Resampler(rate, 16000);
         old.Clear();
         Capture?.ClearBuffer();
-        return $"采集率校正：标称 {claimed} → 实测 {measured}（重采样比 {measured / 16000.0:0.###}），旧缓冲已清空";
     }
 
     public void Stop()

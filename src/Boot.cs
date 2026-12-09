@@ -392,19 +392,19 @@ public partial class Boot : Node
 
         if (!auto)
         {
-            var mix = Math.Max(8000, (int)MathF.Round(AudioServer.GetMixRate()));
+            // 旧算法：照引擎的输出混音率算（就是 0.3.4 之前的行为，留作对照）。
+            var mix = MicCapture.OutputMixRate;
             mic.SetSourceRate(mix);
             FlushStaleAudio();
             Log.Info($"采集率：旧算法，照引擎混音率 {mix} Hz（自动校正已关）");
             return;
         }
 
-        // 切回自动：先把比例退回引擎值，等下一次测量自己纠。
-        var baseRate = Math.Max(8000, (int)MathF.Round(AudioServer.GetMixRate()));
-        mic.SetSourceRate(baseRate);
+        // 切回自动：先把比例退回引擎报的输入率，等下一次测量自己纠。
+        mic.SetSourceRate(MicCapture.InputMixRate);
         FlushStaleAudio();
         _rateStartedAt = -1;
-        Log.Info("采集率：自动校正已开，等一秒实测量比例");
+        Log.Info("采集率：自动校正已开，等两秒实测量比例");
     }
 
     /// <summary>
@@ -452,14 +452,9 @@ public partial class Boot : Node
             else if (!_rateLogged)
             {
                 _rateLogged = true;
-                Log.Info($"实测采集率：{rate:0} 帧/秒（引擎报输入率 {MicCapture.InputMixRate}、" +
-                         $"输出混音率 {MicCapture.OutputMixRate}；Vosk 看到的是 {rate / 16000.0:0.##} 倍速）");
+                Log.Info($"实测采集率：{rate:0} 帧/秒（引擎报输入率 {MicCapture.InputMixRate}；" +
+                         $"Vosk 看到的是 {rate / 16000.0:0.##} 倍速）");
             }
-
-            // 测试窗里那行实时读数：标称、实测、当前送进识别器的是几倍速。
-            Ui.MicProbe.SetRateInfo(
-                $"标称 {MicCapture.InputMixRate:0} · 实测 {rate:0} 帧/秒 · " +
-                $"送进识别器 {mic.Resampler.SourceRate / 16000.0:0.##} 倍速");
         }
 
         _rateFrames = 0;
