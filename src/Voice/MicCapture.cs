@@ -22,10 +22,37 @@ internal sealed class MicCapture : IDisposable
     public MicCapture(Node owner)
     {
         _owner = owner;
-        var mixRate = Math.Max(1, (int)MathF.Round(AudioServer.GetMixRate()));
-        Resampler = new LinearPcm16Resampler(mixRate, 16000);
+        // 采集流的采样率优先问引擎要 get_input_mix_rate()：它才是「输入这块」报的率。
+        // 4.5 的默认实现是照抄输出混音率，只有平台驱动会真的覆盖它 —— 我们这游戏跑的是
+        // 魔改 FMOD 驱动，代价是可能照抄、也可能说真话，所以下面还留着实测校正兜底。
+        var inputRate = InputMixRate;
+        Resampler = new LinearPcm16Resampler(inputRate, 16000);
         _current = this;
+        if (inputRate != OutputMixRate)
+            Log.Info($"引擎报的输入采样率：{inputRate}（输出混音率 {OutputMixRate}），重采样比按输入率算");
     }
+
+    /// <summary>引擎报的输入采样率（get_input_mix_rate），拿不到就退回输出混音率。</summary>
+    public static int InputMixRate
+    {
+        get
+        {
+            try
+            {
+                var r = (int)MathF.Round(AudioServer.GetInputMixRate());
+                if (r >= 4000) return r;
+            }
+            catch
+            {
+                // 老版本没这个方法就退回混音率
+            }
+
+            return OutputMixRate;
+        }
+    }
+
+    /// <summary>输出混音率（get_mix_rate）—— 很多机器上它同时也是采集率，但不保证。</summary>
+    public static int OutputMixRate => Math.Max(1, (int)MathF.Round(AudioServer.GetMixRate()));
 
     public AudioEffectCapture? Capture { get; private set; }
     public LinearPcm16Resampler Resampler { get; private set; }
@@ -99,7 +126,11 @@ internal sealed class MicCapture : IDisposable
         // 离谱的测量值（差六倍以上）一般是卡顿/假驱动造成的，宁可不改：
         // 改错了会把正常比例也带偏，用户听到的是忽快忽慢。
         if (measured > claimed * 6 || measured * 6 < claimed) return null;
-        if (_calibrations >= 3) return null;
+
+        // 一般只校正 3 次（再多就是测量在抖）。但如果偏差大到 25% 以上，说明之前那次校正是错的
+        // （比如按被积压保护截掉一部分的「排空量」算过），这种必须让它改回来，不能锁死。
+        var grossOff = Math.Abs(measured - claimed) > claimed * 0.25;
+        if (_calibrations >= 3 && !grossOff) return null;
         _calibrations++;
 
         var old = Resampler;

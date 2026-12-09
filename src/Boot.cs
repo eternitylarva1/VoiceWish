@@ -371,6 +371,7 @@ public partial class Boot : Node
     // 采集率实测：累计若干秒里到底收到多少帧，用来校正重采样比（见 MicCapture.Calibrate）。
     private double _rateStartedAt = -1;
     private long _rateFrames;
+    private long _rateDropped;
     private bool _rateLogged;
 
     // 采样率设置上一次生效时的样子，用来发现「用户刚在测试窗里改了开关」。
@@ -436,6 +437,7 @@ public partial class Boot : Node
         {
             _rateStartedAt = now;
             _rateFrames = 0;
+            _rateDropped = 0;
             return;
         }
 
@@ -444,10 +446,12 @@ public partial class Boot : Node
 
         // 用「累计帧数 / 累计秒数」而不是每秒一窗口：中途卡一下（读盘、切后台）不会把这一秒算成低速，
         // 也就不会把重采样器改来改去。窗口满 2 秒量一次，量完清零重新累计。
-        var rate = _rateFrames / elapsed;
-        if (_rateFrames <= 0) { _rateStartedAt = -1; return; }
+        // 分母里要算上被积压保护丢掉的那些帧：它们是真实来过的，只是我们扔了。
+        var total = _rateFrames + _rateDropped;
+        var rate = total / elapsed;
+        if (total <= 0) { _rateStartedAt = -1; return; }
 
-        if (rate >= 6000 && rate <= 384000)
+        if (rate >= 6000 && rate <= 768000)
         {
             var note = mic.Calibrate(rate);
             if (note != null)
@@ -459,17 +463,19 @@ public partial class Boot : Node
             else if (!_rateLogged)
             {
                 _rateLogged = true;
-                Log.Info($"实测采集率：{rate:0} 帧/秒（引擎报 {AudioServer.GetMixRate():0}，Vosk 看到的是 {rate / 16000.0:0.##} 倍速）");
+                Log.Info($"实测采集率：{rate:0} 帧/秒（引擎报输入率 {MicCapture.InputMixRate}、" +
+                         $"输出混音率 {MicCapture.OutputMixRate}；Vosk 看到的是 {rate / 16000.0:0.##} 倍速）");
             }
 
             // 测试窗里那行实时读数：标称、实测、当前送进识别器的是几倍速。
             Ui.MicProbe.SetRateInfo(
-                $"标称 {AudioServer.GetMixRate():0} · 实测 {rate:0} 帧/秒 · " +
+                $"标称 {MicCapture.InputMixRate:0} · 实测 {rate:0} 帧/秒 · " +
                 $"送进识别器 {mic.Resampler.SourceRate / 16000.0:0.##} 倍速" +
                 (WishConfig.MicRateManual > 0 ? $"（手动 {WishConfig.MicRateManual}）" : ""));
         }
 
         _rateFrames = 0;
+        _rateDropped = 0;
         _rateStartedAt = now;
     }
 
@@ -498,14 +504,20 @@ public partial class Boot : Node
             return;
         }
 
-        // 积压保护：音频缓冲区里堆超过 0.5 秒的旧数据，说明这一帧没跟上（低帧率/后台）。
+        // 积压保护：音频缓冲区里堆超过「采集率的一半秒」的旧数据，说明这一帧没跟上（低帧率/后台）。
         // 旧数据留着只会让识别越来越滞后，直接从头部丢掉，只保留最新的一小段。
-        var mixRate = Math.Max(8000, (int)AudioServer.GetMixRate());
+        // ⚠ 这里的率必须用采集率，不能用输出混音率：标称 48000、实际 192000 的机器上，
+        // 按 48k 算「0.5 秒」等于真实只积压了 0.125 秒，于是每帧都在丢音频 ——
+        // 丢出来的空洞就是「偶尔出现奇怪的字」的来源（识别器听到的是打洞的语音）。
+        var mixRate = Math.Max(8000, mic.Resampler.SourceRate);
         if (available > mixRate / 2)
         {
             var drop = available - mixRate / 8;
             mic.Capture.GetBuffer(drop);
-            Log.Warn($"音频积压 {available} 帧（>0.5s），已丢弃最旧的 {drop} 帧");
+            // 丢掉的也是「实际来过」的帧，算进采集率里，否则量出来的是「我们排空了多少」而不是
+            // 「设备出多少」，按它校正只会把重采样比越带越偏（见过量出 129000 的）。
+            _rateDropped += drop;
+            Log.Warn($"音频积压 {available} 帧（>{mixRate / 2}），已丢弃最旧的 {drop} 帧（采集率按 {mixRate} 算）");
             available = mic.Capture.GetFramesAvailable();
             if (available <= 0) return;
         }
