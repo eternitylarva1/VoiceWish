@@ -125,6 +125,7 @@ public partial class Boot : Node
                 return;
             }
             Log.Info("麦克风已启动");
+            LogRateEnvironment();
 
             StartModelLoad();
         }
@@ -374,6 +375,32 @@ public partial class Boot : Node
     private long _rateDropped;
     private bool _rateLogged;
 
+    // 管线诊断（verboseLog=true 时每 10 秒一行）：把「设备出了多少 / 我们排空多少 / 丢了多少 /
+    // 送进识别器多少样本」拆开记，一眼能看出是设备慢、还是我们自己丢帧、还是比例算错。
+    private double _pipeStartedAt = -1;
+    private long _pipeTicks;
+    private long _pipeDrained;
+    private long _pipeDropped;
+    private long _pipeAsrSamples;
+    private int _pipeBacklogMax;
+    private int _pipePartial;
+    private int _pipeFinal;
+    private int _pipeWindows;
+    private long _lastBacklogWarnMs;
+
+    /// <summary>开机把采样率环境打一遍：输出混音率、输入率、驱动名、设备、显示服务、系统。</summary>
+    private void LogRateEnvironment()
+    {
+        var driver = "?";
+        try { driver = AudioServer.GetDriverName(); } catch { }
+        Log.Info("[DIAG] 环境：" +
+                 $"输出混音率 {MicCapture.OutputMixRate} 输入率 {MicCapture.InputMixRate} " +
+                 $"驱动 {driver} 设备 {MicCapture.CurrentDevice} " +
+                 $"显示服务 {DisplayServer.GetName()} 系统 {OS.GetName()} " +
+                 $"采样率算法 {(WishConfig.MicRateManual > 0 ? $"手填 {WishConfig.MicRateManual}" : WishConfig.MicRateAuto ? "自动校正" : "照混音率（旧算法）")} " +
+                 $"详细日志 {(WishConfig.VerboseLog ? "开" : "关")}");
+    }
+
     // 采样率设置上一次生效时的样子，用来发现「用户刚在测试窗里改了开关」。
     private bool _cfgRateAuto = true;
     private int _cfgRateManual = -1;
@@ -479,6 +506,61 @@ public partial class Boot : Node
         _rateStartedAt = now;
     }
 
+    /// <summary>
+    ///     详细诊断：每 10 秒把管线拆开打一行，最多 6 行（约一分钟）就自动停。
+    ///     重点看两个数：入帧（排空 + 丢弃）说明设备到底出了多少；送识别器样本/s 应该是 16000，
+    ///     偏了就是比例错或丢帧。两者一对，就能分出「设备慢」「我们自己丢」「比例算错」三种情况。
+    ///     ⚠ 只做聚合、不逐条打事件：日志写太密会拖帧率，也把日志撑得没法看。
+    /// </summary>
+    private void MaybeLogPipeline(MicCapture mic)
+    {
+        if (!WishConfig.VerboseLog)
+        {
+            _pipeStartedAt = -1;
+            return;
+        }
+
+        var now = Time.GetTicksMsec() / 1000.0;
+        if (_pipeStartedAt < 0)
+        {
+            _pipeStartedAt = now;
+            return;
+        }
+
+        var elapsed = now - _pipeStartedAt;
+        if (elapsed < 10) return;
+
+        var src = Math.Max(1, mic.Resampler.SourceRate);
+        var incoming = (_pipeDrained + _pipeDropped) / elapsed;
+        var asrRate = _pipeAsrSamples / elapsed;
+        var expectAsr = incoming * 16000.0 / src;
+        var speed = incoming / src;
+
+        Log.Info($"[DIAG] 采集 {elapsed:0}s：tick {_pipeTicks}（{_pipeTicks / elapsed:0.0}/s，fps {Engine.GetFramesPerSecond():0}）" +
+                 $" 入帧 {incoming:0}/s（排空 {_pipeDrained} + 丢弃 {_pipeDropped}）积压峰值 {_pipeBacklogMax}" +
+                 $"｜源率 {src}（{src / 16000.0:0.##}x，入/源 {speed:0.##}）" +
+                 $"→ 送识别器 {asrRate:0} 样本/s，按入帧应约 {expectAsr:0}" +
+                 $"（{(expectAsr > 0 ? (asrRate / expectAsr - 1) * 100 : 0):+0;-0;0}%）" +
+                 $"｜识别 {_pipePartial} 条半截 / {_pipeFinal} 条成句，队列 {_asr?.QueuedChunks ?? -1} 块");
+
+        _pipeStartedAt = now;
+        _pipeTicks = 0;
+        _pipeDrained = 0;
+        _pipeDropped = 0;
+        _pipeAsrSamples = 0;
+        _pipeBacklogMax = 0;
+        _pipePartial = 0;
+        _pipeFinal = 0;
+
+        // 最多 6 行：够看清趋势（含一次校正前后），又不会一直写下去。
+        if (++_pipeWindows >= 6)
+        {
+            _pipeWindows = 0;
+            WishConfig.VerboseLog = false;
+            Log.Info("[DIAG] 详细日志已打满 6 段（约一分钟），自动关掉；要再来一次就把配置里的 verboseLog 改回 true");
+        }
+    }
+
     /// <summary>开麦 6 秒还没拿到任何帧，就把可能的原因写进日志（静音/设备/驱动）。</summary>
     private void WarnIfNoAudio()
     {
@@ -496,6 +578,7 @@ public partial class Boot : Node
         if (mic?.Capture == null) return;
 
         SyncRateConfig(mic);
+        _pipeTicks++;
 
         var available = mic.Capture.GetFramesAvailable();
         if (available <= 0)
@@ -517,7 +600,14 @@ public partial class Boot : Node
             // 丢掉的也是「实际来过」的帧，算进采集率里，否则量出来的是「我们排空了多少」而不是
             // 「设备出多少」，按它校正只会把重采样比越带越偏（见过量出 129000 的）。
             _rateDropped += drop;
-            Log.Warn($"音频积压 {available} 帧（>{mixRate / 2}），已丢弃最旧的 {drop} 帧（采集率按 {mixRate} 算）");
+            _pipeDropped += drop;
+            // 这台机器上它会每帧都触发，日志会被刷满 —— 10 秒最多记一条，其余只计数。
+            var nowMs = (long)Time.GetTicksMsec();
+            if (nowMs - _lastBacklogWarnMs > 10000)
+            {
+                _lastBacklogWarnMs = nowMs;
+                Log.Warn($"音频积压 {available} 帧（>{mixRate / 2}），丢弃最旧的 {drop} 帧（按采集率 {mixRate} 算；同类警告每 10 秒最多一条）");
+            }
             available = mic.Capture.GetFramesAvailable();
             if (available <= 0) return;
         }
@@ -527,6 +617,8 @@ public partial class Boot : Node
             _audioSeen = true;
             Log.Info($"已收到麦克风音频帧（首帧 {available}，峰值 {_peak:0.000}）——静音回放不影响采集");
         }
+
+        if (available > _pipeBacklogMax) _pipeBacklogMax = available;
 
         // 一帧里把缓冲读干净（最多 12 次 ≈ 1 秒）。低帧率/卡顿时光读 4096 帧会越欠越多，
         // 表现就是「说完好几秒才出字」。
@@ -539,6 +631,7 @@ public partial class Boot : Node
             var data = mic.Capture.GetBuffer(frames);
             if (data.Length == 0) break;
             _rateFrames += data.Length;
+            _pipeDrained += data.Length;
 
             if (_monoBuffer.Length < data.Length) _monoBuffer = new float[data.Length];
             var peak = 0f;
@@ -568,12 +661,14 @@ public partial class Boot : Node
             {
                 var count = mic.Resampler.ReadSamples(_pcmBuffer);
                 if (count <= 0) break;
+                _pipeAsrSamples += count;
                 _asr?.Enqueue(_pcmBuffer, count);
             }
         }
 
         // 每秒量一次实际采集率，比例对不上就地校正（否则送进 Vosk 的是变速音频）。
         MaybeCalibrateRate(mic);
+        MaybeLogPipeline(mic);
 
         MaybeFinalizeOnSilence();
 
@@ -683,6 +778,9 @@ public partial class Boot : Node
         while (_asr.TryTakePartial(out var partial))
         {
             if (string.IsNullOrWhiteSpace(partial)) continue;
+            // 诊断只数条数、不逐条打日志：说话时 partial 一秒能来好几条，逐条写会把日志撑爆，
+            // 写日志本身还会拖帧率。要看具体内容，测试窗一直在显示最近 6 句。
+            _pipePartial++;
             // 还在出字 = 还在说话，结句闸往后推。
             _lastSpeechMs = Time.GetTicksMsec();
             _hud?.SetHeard(partial);
@@ -702,6 +800,7 @@ public partial class Boot : Node
         {
             if (string.IsNullOrWhiteSpace(text)) continue;
             finals++;
+            _pipeFinal++;
             var lag = _lastLoudMs > 0 ? (int)(Time.GetTicksMsec() - _lastLoudMs) : -1;
             Log.Info($"听到：{text}" + (lag >= 0 ? $"（说完到成句约 {lag}ms）" : ""));
             var canonical = WishService.OnHeard(text, _cards, _relics, isFinal: true);
