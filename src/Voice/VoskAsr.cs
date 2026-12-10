@@ -269,6 +269,66 @@ internal sealed class VoskAsr : IDisposable
         }
     }
 
+    /// <summary>
+    ///     一次性解码一段 16k PCM16：临时建一个识别器（同一份语法），把结果取完就释放。
+    ///     不动正在跑的识别线程与它的状态，所以可以在倍速搜索里连着跑五个候选。
+    ///     结果里带逐词 conf 时顺带算一个置信度均值给上层打分。
+    /// </summary>
+    public DecodeResult DecodeOnce(short[] pcm, int count)
+    {
+        if (_model == IntPtr.Zero || pcm == null || count <= 0) return DecodeResult.Empty;
+        if (count > pcm.Length) count = pcm.Length;
+
+        var bytes = new byte[count * 2];
+        Buffer.BlockCopy(pcm, 0, bytes, 0, bytes.Length);
+
+        var grammar = _grammar;
+        var rec = VoskNative.NewRecognizer(_model, SampleRate, grammar);
+        if (rec == IntPtr.Zero) return DecodeResult.Empty;
+        try
+        {
+            VoskNative.EnableWords(rec, true);
+            VoskNative.Accept(rec, bytes, bytes.Length);
+            return ParseDecoded(VoskNative.FinalResult(rec));
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("临时解码失败：" + ex.Message);
+            return DecodeResult.Empty;
+        }
+        finally
+        {
+            VoskNative.FreeRecognizer(rec);
+        }
+    }
+
+    /// <summary>解析 <c>{"text":"…","result":[{"conf":0.9,"word":"…"},…]}</c>，置信度取逐词均值。</summary>
+    private static DecodeResult ParseDecoded(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            var text = root.TryGetProperty("text", out var textEl) ? textEl.GetString() ?? "" : "";
+            var sum = 0.0;
+            var n = 0;
+            if (root.TryGetProperty("result", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in arr.EnumerateArray())
+                {
+                    if (!item.TryGetProperty("conf", out var confEl)) continue;
+                    sum += confEl.GetDouble();
+                    n++;
+                }
+            }
+            return new DecodeResult(text, n > 0 ? sum / n : 0);
+        }
+        catch (JsonException)
+        {
+            return DecodeResult.Empty;
+        }
+    }
+
     public void Dispose()
     {
         _running = false;

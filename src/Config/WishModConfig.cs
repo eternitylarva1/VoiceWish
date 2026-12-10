@@ -160,6 +160,53 @@ public sealed class WishModConfig : SimpleModConfig
         }
     }
 
+    /// <summary>
+    ///     采集后端（默认 wasapi，打不开自动回落 engine）。wasapi 是自己开 WASAPI 采默认录音设备，
+    ///     不依赖 override.cfg 的音频输入开关；改完要重启游戏。
+    /// </summary>
+    public static CaptureMode 采集后端
+    {
+        get => WishConfig.CaptureBackend;
+        set
+        {
+            if (WishConfig.CaptureBackend == value) return;
+            WishConfig.CaptureBackend = value;
+            WishConfig.Save();
+            Log.Info(value == CaptureMode.wasapi
+                ? "采集后端改成 WASAPI：重启游戏生效（打不开会自动回落引擎采集）"
+                : "采集后端改成引擎采集：重启游戏生效");
+            // 面板上改完必须让人看见「要重启」：屏幕上方大字，不是配置框里的一行小字。
+            Ui.Say.ShowNotice(value == CaptureMode.wasapi
+                ? "已切到 WASAPI 采集 —— 重启游戏后生效"
+                : "已切回引擎采集 —— 重启游戏后生效");
+        }
+    }
+
+    /// <summary>倍速搜索：启动后用识别器试 1/2/4/8/13 倍慢放，挑成词最多的那个。</summary>
+    public static bool 自动倍速搜索
+    {
+        get => WishConfig.AutoRateSearch;
+        set => Store(WishConfig.AutoRateSearch, value, v => WishConfig.AutoRateSearch = v);
+    }
+
+    /// <summary>
+    ///     诊断录音：开着时把送进识别器的音频存成 wav，认不出字的时候拿它说话最省事。
+    ///     关掉即停；文件在 %APPDATA%\SlayTheSpire2\VoiceWish\rec\ 下，每段最多 180 秒。
+    /// </summary>
+    public static bool 诊断录音
+    {
+        get => WishConfig.RecordAudio;
+        set
+        {
+            if (WishConfig.RecordAudio == value) return;
+            WishConfig.RecordAudio = value;
+            WishConfig.Save();
+            Log.Info(value
+                ? $"诊断录音已打开，下一次采集开始时写盘：{System.IO.Path.Combine(WishConfig.LogDirPath, "VoiceWish-rec")}"
+                : "诊断录音已关闭");
+        }
+    }
+
     /// <summary>把新手提示改回「没看过」，下次进对局会再提一句。</summary>
     public static bool 显示麦克风新手提示
     {

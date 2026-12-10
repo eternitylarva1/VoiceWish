@@ -111,16 +111,157 @@ internal sealed class MicCapture : IDisposable
         var claimed = Resampler.SourceRate;
         if (Math.Abs(measured - claimed) <= Math.Max(400, claimed * 0.08)) return null;
 
-        // 离谱的测量值（差六倍以上）一般是卡顿/假驱动造成的，宁可不改：
-        // 改错了会把正常比例也带偏，用户听到的是忽快忽慢。
-        if (measured > claimed * 6 || measured * 6 < claimed) return null;
+        // 上限放到 32 倍。原来是 6 倍，理由是「离谱测量多半是卡顿」——但这台机器上
+        // 实测就是 644692（48000 的 13.4 倍），6 倍门把它一律拒绝，等于校正从未发生，
+        // 用户看到的仍然是「校正之后还是 12.9 倍速」。离谱值改由回读验证兜（见 Boot）。
+        if (measured > claimed * 32 || measured * 32 < claimed) return null;
 
         // 最多校正 3 次：再多就是测量本身在抖，不是设备有问题。
-        if (_calibrations >= 3) return null;
+        // 但 13 倍那种大偏差必须一次到位，所以「偏差 >3 倍」时额外给一次额度。
+        var budget = measured > claimed * 3 ? 5 : 3;
+        if (_calibrations >= budget) return null;
         _calibrations++;
 
         ApplyRate(measured);
         return $"采集率校正：标称 {claimed} → 实测 {measured}（重采样比 {measured / 16000.0:0.###}），旧缓冲已清空";
+    }
+
+    private int _decimation = 1;
+    private int _quietWindows;
+    private float[] _decimated = Array.Empty<float>();
+    private bool _repeatLocked;
+
+    /// <summary>当前抽帧倍数：1 表示没抽。见 <see cref="DetectFrameRepeat"/>。</summary>
+    public int SourceDecimation => _decimation;
+
+    /// <summary>
+    ///     倍速搜索已经把重采样源率定死了：别再让帧重复判定插一脚。
+    ///     两套机制同时生效会各改一次比例，语音会被拉成 k×d 倍慢。
+    /// </summary>
+    public void LockRateFromSearch()
+    {
+        _repeatLocked = true;
+        _decimation = 1;
+        _quietWindows = 0;
+    }
+
+    /// <summary>
+    ///     判定「帧重复」：驱动把 48k 的内容按 192k 的节奏每帧发四遍，相邻样本就会成段完全相同。
+    ///     这种情况光靠重采样比救不回来（比例是对的，只是内容重复），语音听起来正常、快了四倍，
+    ///     识别器只出元音碎片。见到就定下抽帧倍数，返回一行给日志的说明；否则返回 null。
+    /// </summary>
+    public string? DetectFrameRepeat(ReadOnlySpan<float> mono)
+    {
+        if (_repeatLocked) return null;
+
+        var mode = RepeatFactor(mono, out var ratio);
+        if (mode <= 1)
+        {
+            // 连续 5 个窗口都不像复读，就把抽帧撤掉：一次性误判不能永久锁死到重启。
+            if (_decimation > 1 && ++_quietWindows >= 5)
+            {
+                _decimation = 1;
+                _quietWindows = 0;
+                return "帧重复消失，已取消抽帧";
+            }
+            return null;
+        }
+
+        _quietWindows = 0;
+        if (_decimation == mode) return null;
+
+        _decimation = mode;
+        return $"检测到帧重复：相邻相同样本 {ratio * 100:0}%、典型重复长度 {mode} → 按 {mode}:1 抽帧";
+    }
+
+    /// <summary>数组重载：反射调用的测试入口（ReadOnlySpan 没法装箱传参）。</summary>
+    public static int RepeatFactor(float[] mono, out double ratio) =>
+        RepeatFactor(new ReadOnlySpan<float>(mono), out ratio);
+
+    /// <summary>
+    ///     纯判定部分（不碰实例状态，方便测试）：返回应抽的倍数，1 表示不像帧重复。
+    ///     ratio 回带「相邻样本完全相等的比例」。
+    /// </summary>
+    public static int RepeatFactor(ReadOnlySpan<float> mono, out double ratio)
+    {
+        ratio = 0;
+        if (mono.Length < 4096) return 1;
+
+        // 静音段（全零或近零）里相邻样本天然相等，不能当帧重复。先看峰值。
+        var peak = 0f;
+        for (var i = 0; i < mono.Length; i++)
+        {
+            var abs = MathF.Abs(mono[i]);
+            if (abs > peak) peak = abs;
+        }
+        if (peak < 0.01f) return 1;
+
+        var equal = 0;
+        var runs = 0;
+        var buckets = new int[9];
+        var run = 0;
+        for (var i = 1; i < mono.Length; i++)
+        {
+            // 数字静音的 0.0、以及限幅顶到 ±1 的平台，天然就是「相邻完全相等」：
+            // 拿它们投票必然把削波音频判成复读（实测 440Hz 削到 ±1 会被判 8 倍）。
+            // 这两类样本不参与统计。
+            var value = mono[i];
+            if (value == 0f || MathF.Abs(value) >= 0.98f)
+            {
+                if (run > 0)
+                {
+                    runs++;
+                    buckets[Math.Min(run, 8)]++;
+                }
+                run = 0;
+                continue;
+            }
+
+            if (value == mono[i - 1])
+            {
+                equal++;
+                run++;
+            }
+            else
+            {
+                if (run > 0)
+                {
+                    runs++;
+                    buckets[Math.Min(run, 8)]++;
+                }
+                run = 0;
+            }
+        }
+        if (run > 0)
+        {
+            runs++;
+            buckets[Math.Min(run, 8)]++;
+        }
+
+        ratio = (double)equal / (mono.Length - 1);
+        if (ratio < 0.4 || runs < 16) return 1;
+
+        // buckets[i] = 「连续 i 次相等」出现了几段。四个相同的样本只会算成 3 次相等，
+        // 所以抽取倍数 = 众数 + 1。取众数保证是规律重复，散乱的巧合重复不动。
+        var mode = 1;
+        for (var b = 2; b <= 8; b++) if (buckets[b] > buckets[mode]) mode = b;
+        if (buckets[mode] < runs * 0.4) return 1;
+        return Math.Clamp(mode + 1, 2, 8);
+    }
+
+    /// <summary>
+    ///     按当前抽帧倍数取子采样（每 d 帧取第一帧）。倍数 1 时原样返回同一段内存。
+    /// </summary>
+    public ReadOnlySpan<float> Preprocess(ReadOnlySpan<float> mono)
+    {
+        var d = _decimation;
+        if (d <= 1) return mono;
+
+        var n = mono.Length / d;
+        if (n <= 0) return ReadOnlySpan<float>.Empty;
+        if (_decimated.Length < n) _decimated = new float[n];
+        for (var i = 0; i < n; i++) _decimated[i] = mono[i * d];
+        return new ReadOnlySpan<float>(_decimated, 0, n);
     }
 
     /// <summary>换掉重采样器并把旧缓冲清干净（比例变了，旧数据不能连着用）。</summary>
@@ -235,7 +376,26 @@ internal sealed class MicCapture : IDisposable
         try
         {
             AudioServer.SetInputDevice(target);
-            Log.Info($"麦克风输入设备 → {target}");
+            var actual = CurrentDevice;
+
+            // 引擎收了 SetInputDevice，驱动却未必真切过去：插拔耳机、端点被别的程序独占时就是这样。
+            // 这种时候静默继续，采集到的是另一个端点的流，往往是一片静音 —— 表现为「戴耳机之后一个字都认不出」。
+            if (!IsDefaultDevice(target) && !string.Equals(actual, target, StringComparison.OrdinalIgnoreCase))
+            {
+                var alt = PickSimilar(target);
+                if (alt != null)
+                {
+                    AudioServer.SetInputDevice(alt);
+                    Log.Warn($"切到「{target}」没生效（驱动还停在 {actual}），改用最接近的一支：{alt}");
+                    return true;
+                }
+
+                Log.Warn($"切到「{target}」没生效（驱动还停在 {actual}），也没有相近的设备可用");
+                error = $"驱动没有接受 {target}（当前 {actual}）";
+                return false;
+            }
+
+            Log.Info($"麦克风输入设备 → {actual}");
             return true;
         }
         catch (Exception ex)
@@ -261,6 +421,60 @@ internal sealed class MicCapture : IDisposable
 
         if (!SwitchTo(want, out var why)) Log.Warn($"切到 {want} 失败：{why}（继续用 {CurrentDevice}）");
         else Log.Info($"按配置用麦克风：{want}");
+    }
+
+    /// <summary>
+    ///     配置里那支设备切不过去时，从当前枚举里找一支最像的（插拔耳机后名字会多出/少掉括号后缀，
+    ///     或者干脆换成「耳机麦克风」这种同类型设备）。
+    /// </summary>
+    private static string? PickSimilar(string want)
+    {
+        var list = Devices();
+        if (list.Length == 0) return null;
+
+        var key = Normalize(want);
+        if (key.Length < 2) return null;
+
+        // 1) 名字互为子串（去掉括号、空格、大小写之后比）
+        foreach (var d in list)
+        {
+            if (IsDefaultDevice(d)) continue;
+            var n = Normalize(d);
+            if (n.Length < 2) continue;
+            if (n.Contains(key, StringComparison.Ordinal) || (n.Length >= 4 && key.Contains(n, StringComparison.Ordinal)))
+                return d;
+        }
+
+        // 2) 同类：内置阵列 / 耳机麦 / 立体声混音
+        string[] groups = { "阵列", "array", "耳机", "headset", "麦克风", "microphone", "立体声", "stereo" };
+        foreach (var g in groups)
+        {
+            if (!key.Contains(g, StringComparison.Ordinal)) continue;
+            foreach (var d in list)
+            {
+                if (IsDefaultDevice(d)) continue;
+                if (Normalize(d).Contains(g, StringComparison.Ordinal)) return d;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>比较用的规整：小写、去掉括号里的驱动说明、去掉空白与标点。</summary>
+    private static string Normalize(string raw)
+    {
+        var s = raw.ToLowerInvariant();
+        var sb = new System.Text.StringBuilder(s.Length);
+        var depth = 0;
+        foreach (var c in s)
+        {
+            if (c == '(' || c == '（') { depth++; continue; }
+            if ((c == ')' || c == '）') && depth > 0) { depth--; continue; }
+            if (depth > 0) continue;
+            if (char.IsWhiteSpace(c) || c == '-' || c == '_') continue;
+            sb.Append(c);
+        }
+        return sb.ToString().Trim();
     }
 
     // 这里原本有 Restart() / RestartCurrent()：给「设置面板里热切设备」用的，

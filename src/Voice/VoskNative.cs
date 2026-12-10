@@ -47,6 +47,9 @@ internal static class VoskNative
     [DllImport(Lib, EntryPoint = "vosk_recognizer_free", CallingConvention = CallingConvention.Cdecl)]
     private static extern void RecognizerFree(IntPtr rec);
 
+    [DllImport(Lib, EntryPoint = "vosk_recognizer_set_words", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void SetWords(IntPtr rec, int enable);
+
     private static IntPtr Utf8(string text)
     {
         var bytes = Encoding.UTF8.GetBytes(text);
@@ -114,6 +117,9 @@ internal static class VoskNative
     {
         if (rec != IntPtr.Zero) RecognizerFree(rec);
     }
+
+    /// <summary>让结果 JSON 里带逐词信息（含 conf），倍速搜索要用它算置信度。</summary>
+    public static void EnableWords(IntPtr rec, bool on) => SetWords(rec, on ? 1 : 0);
 
     public static bool Accept(IntPtr rec, byte[] data, int length) => AcceptWaveform(rec, data, length) != 0;
 

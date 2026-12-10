@@ -46,12 +46,26 @@ internal sealed partial class Say : CanvasLayer
     public static void Show(string text, float seconds = 2.0f) => ShowColored(text, seconds, Gold);
 
     /// <summary>彩色版：和 <see cref="Show"/> 分开命名，避免反射按名字取方法时撞重载。</summary>
-    public static void ShowColored(string text, float seconds, Color color)
+    public static void ShowColored(string text, float seconds, Color color) => Emit(text, seconds, color, true);
+
+    /// <summary>
+    ///     系统级提醒（「改完要重启」这类）：不受「必须在爬塔里」的限制，主菜单/配置面板上也看得到。
+    ///     它就是屏幕上方那行大字，不是日志，所以文案要短。
+    /// </summary>
+    public static void ShowNotice(string text, float seconds = 4.0f) =>
+        Emit(text, seconds, Cream, false);
+
+    /// <summary>彩色版的系统提醒，命名同样避开重载。</summary>
+    public static void ShowNoticeColored(string text, float seconds, Color color) =>
+        Emit(text, seconds, color, false);
+
+    private static void Emit(string text, float seconds, Color color, bool requireRun)
     {
         if (string.IsNullOrWhiteSpace(text)) return;
 
-        // 只有真正在爬塔里才弹回响，主菜单 / 选角色界面一律不出现。
-        if (!RunGate.Active) return;
+        // 愿望类的回响只在真正爬塔时弹（主菜单 / 选角色界面一律不出现）；
+        // 「重启生效」这种系统提醒不在此列，否则在配置面板上改完什么都看不到。
+        if (requireRun && !RunGate.Active) return;
 
         var say = _instance;
         if (say == null || !GodotObject.IsInstanceValid(say))

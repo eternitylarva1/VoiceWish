@@ -235,6 +235,8 @@ internal sealed partial class MicPicker : CanvasLayer
         Log.Info($"选了麦克风（重启游戏后生效）：{shown}");
         if (_hint != null)
             _hint.Text = $"已记下 {shown}。重启游戏后才会用它 —— 运行中切设备会让游戏崩溃，所以这里不当场切换。";
+        // 和采集后端一样：要重启就用屏幕上方的大字说，别只写在这块面板的小字里。
+        Say.ShowNotice("已记下麦克风 —— 重启游戏后生效");
 
         Refresh();
     }

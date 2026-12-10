@@ -13,6 +13,16 @@ public enum TriggerPlacement
 }
 
 /// <summary>
+///     采集后端。engine = Godot 引擎的麦克风流（默认，一直以来的行为）；
+///     wasapi = 自己开 WASAPI 共享模式采默认录音设备（0.3.16 的额外选项，失败会回落 engine）。
+/// </summary>
+public enum CaptureMode
+{
+    engine = 0,
+    wasapi = 1
+}
+
+/// <summary>
 /// 极简配置：%APPDATA%\SlayTheSpire2\VoiceWish\config.ini，一行一个 key=value。
 /// 面板上的按钮和模组配置面板改的也是这份值。
 /// </summary>
@@ -94,6 +104,18 @@ internal static class WishConfig
     /// </summary>
     public static bool MicRateAuto { get; internal set; } = true;
 
+    /// <summary>
+    ///     采集后端：wasapi（默认，P/Invoke 直连 WASAPI；打不开自动回落 engine）或 engine（Godot 引擎麦克风流）。
+    ///     改完要重启游戏才生效。
+    /// </summary>
+    public static CaptureMode CaptureBackend { get; internal set; } = CaptureMode.wasapi;
+
+    /// <summary>
+    ///     倍速搜索：启动后攒约 2 秒语音，拿识别器当尺子试 1/2/4/8/13 倍慢放，挑成词最多的那个。
+    ///     默认开；关掉就只用实测采集率校正（旧行为）。
+    /// </summary>
+    public static bool AutoRateSearch { get; internal set; } = true;
+
     /// <summary>是否在屏幕左侧显示面板。</summary>
     public static bool ShowPanel { get; internal set; } = true;
 
@@ -120,6 +142,12 @@ internal static class WishConfig
     /// 所以测麦时可以单独关掉这项检验，只看「听到了什么」。
     /// </summary>
     public static bool ProbeCheckTrigger { get; internal set; } = true;
+
+    /// <summary>
+    /// 诊断录音：把送进识别器的音频存成 wav，出问题时有据可查。默认关——正常玩不需要，
+    /// 开着会占盘（每段最多 180 秒，约 11 MB）。
+    /// </summary>
+    public static bool RecordAudio { get; internal set; }
 
     /// <summary>面板是否收起成一行（收起只留状态栏和展开按钮）。</summary>
     public static bool Collapsed { get; internal set; }
@@ -166,6 +194,15 @@ internal static class WishConfig
         System.IO.Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "SlayTheSpire2", "VoiceWish");
+
+    /// <summary>给诊断录音之类需要往数据目录里放东西的地方用。</summary>
+    internal static string DataDirPath => DataDir;
+
+    /// <summary>游戏的日志目录（godot.log、VoiceWish.log 都在这儿）。诊断录音也放这里，跟日志一起打包。</summary>
+    internal static string LogDirPath =>
+        System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "SlayTheSpire2", "logs");
 
     public static void Load()
     {
@@ -241,6 +278,12 @@ internal static class WishConfig
                     case "micrateauto":
                         MicRateAuto = ParseBool(value, MicRateAuto);
                         break;
+                    case "capturemode":
+                        CaptureBackend = ParseCaptureMode(value, CaptureBackend);
+                        break;
+                    case "autoratesearch":
+                        AutoRateSearch = ParseBool(value, AutoRateSearch);
+                        break;
                     case "showpanel":
                         ShowPanel = ParseBool(value, ShowPanel);
                         break;
@@ -259,6 +302,9 @@ internal static class WishConfig
                         break;
                     case "probechecktrigger":
                         ProbeCheckTrigger = ParseBool(value, ProbeCheckTrigger);
+                        break;
+                    case "recordaudio":
+                        RecordAudio = ParseBool(value, RecordAudio);
                         break;
                     case "collapsed":
                         Collapsed = ParseBool(value, Collapsed);
@@ -313,7 +359,8 @@ internal static class WishConfig
 
             Log.Info($"配置：战斗外来源={AllowNonCombatRewards} 商店={AllowShop} " +
                      $"随机生成={AllowRandomGeneration} 触发词={(RequireTrigger ? TriggerWord + "（" + TriggerPlacement + "）" : "关")} " +
-                     $"回放麦克风={MonitorMic} 显示面板={ShowPanel} 许愿开关={ListenEnabled} 收起={Collapsed} " +
+                     $"回放麦克风={MonitorMic} 采集后端={CaptureBackend} 倍速搜索={AutoRateSearch} " +
+                     $"显示面板={ShowPanel} 许愿开关={ListenEnabled} 收起={Collapsed} " +
                      $"面板={PanelW:0}x{PanelH:0}@{PanelX:0},{PanelY:0} 基础成功率={GrantChance:0.##} 上限={MaxWishes}");
         }
         catch (Exception ex)
@@ -341,11 +388,14 @@ internal static class WishConfig
         MonitorMic = false;
         InputDevice = "";
         MicRateAuto = true;
+        CaptureBackend = CaptureMode.wasapi;
+        AutoRateSearch = true;
         ShowPanel = true;
         ListenEnabled = true;
         MicTest = false;
         MicHintShown = false;
         ProbeCheckTrigger = true;
+        RecordAudio = false;
         Collapsed = false;
         PanelX = 12f;
         PanelY = 96f;
@@ -399,12 +449,20 @@ internal static class WishConfig
         "# 采样率：默认实测采集率并自动校正（Godot 的输入混音率等于输出混音率，见 godot#116460）\n" +
         "# 关掉 = 旧算法，照 AudioServer.get_mix_rate() 算\n" +
         "micRateAuto=true\n" +
+        "# 采集后端：wasapi = 自己开 WASAPI 采默认录音设备（默认，0.3.18 起）；engine = 引擎麦克风流\n" +
+        "# 改完重启游戏生效；wasapi 打不开（设备被独占/没有设备/COM 失败）时自动回落 engine，不影响开麦\n" +
+        "captureMode=wasapi\n" +
+        "# 倍速搜索：启动后攒约 2 秒语音，拿识别器试 1/2/4/8/13 倍慢放，取成词最多的那个\n" +
+        "# 关掉就只用实测采集率校正（旧行为）\n" +
+        "autoRateSearch=true\n" +
         "# 是否显示左侧面板\n" +
         "showPanel=true\n" +
         "# 语音许愿总开关（面板上「开许愿 / 停许愿」按钮切的就是它）\n" +
         "listenEnabled=true\n" +
         "# 麦克风测试：开着时主菜单也能看到音量条和识别出来的字（调麦克风用，平时关掉）\n" +
         "micTest=false\n" +
+        "# 诊断录音：把送进识别器的音频存成 wav（%APPDATA%\\SlayTheSpire2\\VoiceWish\\rec\\），排障用，平时关\n" +
+        "recordAudio=false\n" +
         "# 新手提示是否已经显示过（第一次进对局会提一句去调麦克风）\n" +
         "micHintShown=false\n" +
         "# 第一次许愿成功时提过的「前后缀可以改」是否已经显示过\n" +
@@ -457,6 +515,16 @@ internal static class WishConfig
         };
     }
 
+    private static CaptureMode ParseCaptureMode(string value, CaptureMode fallback)
+    {
+        return value.Trim().ToLowerInvariant() switch
+        {
+            "wasapi" or "1" or "true" or "on" or "yes" => CaptureMode.wasapi,
+            "engine" or "godot" or "0" or "false" or "off" or "no" => CaptureMode.engine,
+            _ => fallback
+        };
+    }
+
     /// <summary>把当前值写回 config.ini（面板按钮/配置面板每次改动后调用）。</summary>
     public static void Save()
     {
@@ -496,12 +564,17 @@ internal static class WishConfig
                 $"monitorMic={Bool(MonitorMic)}\n" +
                 "# 采样率：micRateAuto=true 时实测采集率并自动校正；关掉则照 AudioServer.get_mix_rate() 算（旧算法）\n" +
                 $"micRateAuto={Bool(MicRateAuto)}\n" +
+                "# 采集后端：wasapi（默认，失败自动回落 engine）/ engine，改完重启生效\n" +
+                $"captureMode={CaptureBackend}\n" +
+                "# 倍速搜索：启动时用识别器挑 1/2/4/8/13 倍慢放里最合适的那档\n" +
+                $"autoRateSearch={Bool(AutoRateSearch)}\n" +
                 "# 是否显示左侧面板\n" +
                 $"showPanel={Bool(ShowPanel)}\n" +
                 "# 语音许愿总开关（面板上「开许愿 / 停许愿」按钮切的就是它）\n" +
                 $"listenEnabled={Bool(ListenEnabled)}\n" +
                 "# 麦克风测试（主菜单也能看到音量条与识别结果）\n" +
                 $"micTest={Bool(MicTest)}\n" +
+                $"recordAudio={Bool(RecordAudio)}\n" +
                 $"micHintShown={Bool(MicHintShown)}\n" +
                 $"triggerHintShown={Bool(TriggerHintShown)}\n" +
                 $"probeCheckTrigger={Bool(ProbeCheckTrigger)}\n" +
@@ -561,6 +634,7 @@ internal static class WishConfig
             $"事件遗物：{(AllowEventRelic ? "开" : "关")}",
             $"触发词：{(RequireTrigger ? TriggerWord + "（" + TriggerPlacement + "）" : "关")}",
             $"麦克风：{(InputDevice.Length == 0 ? "系统默认" : InputDevice)}",
+            $"采集后端：{CaptureBackend}（倍速搜索：{(AutoRateSearch ? "开" : "关")}）",
             $"回放麦克风：{(MonitorMic ? "开" : "关")}",
             $"显示面板：{(ShowPanel ? "开" : "关")}",
             $"许愿开关：{(ListenEnabled ? "开" : "关")}",
